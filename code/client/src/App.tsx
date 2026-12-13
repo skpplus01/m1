@@ -4,8 +4,10 @@ import { api, type ApiResponse } from "./api";
 import {
   Chart,
   EquityChart,
+  fmtBarDateTime,
+  fmtBarLabel,
   fmtDay,
-  fmtTaipei,
+  fmtTimeTaipei,
   type EquitySeries,
   type Tf,
   type Toggles,
@@ -154,23 +156,22 @@ function barTsOf(ts: number, tf: Tf): number {
   return Math.floor(ts / 60000) * 60000 - (offset % bucket) * 60000 - fold;
 }
 
-/** Taipei wall-clock tick time, centiseconds shown when the source has them. */
-function fmtTickTime(ts: number): string {
+/**
+ * Tick/bar timestamp for display: the date is the trading day the tick
+ * belongs to, the time is its actual Taipei wall-clock time
+ * (centiseconds shown when the source has them). Night-session ticks
+ * before midnight fall on the previous calendar evening, so taking the
+ * date from ts alone would shift it one day back (-1) versus the
+ * trading day shown everywhere else on the chart.
+ */
+function fmtTickTime(ts: number, tradingDay: string): string {
   const d = new Date(ts + 8 * 3600_000);
-  const y = d.getUTCFullYear();
-  const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const da = String(d.getUTCDate()).padStart(2, "0");
   const hh = String(d.getUTCHours()).padStart(2, "0");
   const mi = String(d.getUTCMinutes()).padStart(2, "0");
   const ss = String(d.getUTCSeconds()).padStart(2, "0");
   const ms = ts % 1000;
   const frac = ms !== 0 ? `.${String(Math.floor(ms / 10)).padStart(2, "0")}` : "";
-  return `${y}/${mo}/${da} ${hh}:${mi}:${ss}${frac}`;
-}
-
-/** Taipei wall-clock bar time to the minute, for the calculation range. */
-function fmtBarTime(ts: number): string {
-  return fmtTickTime(ts).slice(0, 16);
+  return `${fmtDay(tradingDay)} ${hh}:${mi}:${ss}${frac}`;
 }
 
 interface DayTicks {
@@ -502,7 +503,7 @@ function StrategyPanel(props: StrategyPanelProps) {
                       entryTime={
                         props.mode === "live" && props.tf === "1d"
                           ? fmtDay(trade.entryDay)
-                          : fmtTickTime(trade.entryTs)
+                          : fmtTickTime(trade.entryTs, trade.entryDay)
                       }
                       entryPrice={trade.entryPrice}
                       entryThreshold={trade.entryThreshold}
@@ -511,7 +512,7 @@ function StrategyPanel(props: StrategyPanelProps) {
                         trade.exitTs !== null
                           ? props.mode === "live" && props.tf === "1d" && trade.exitDay
                             ? fmtDay(trade.exitDay)
-                            : fmtTickTime(trade.exitTs)
+                            : fmtTickTime(trade.exitTs, trade.exitDay ?? trade.entryDay)
                           : ""
                       }
                       exitPrice={isOpen ? props.currentPrice : trade.exitPrice}
@@ -734,14 +735,14 @@ export function App() {
     if (mode === "backtest") {
       if (!btApplied) return "計算範圍：回測尚未套用日期範圍";
       return `計算範圍：回測 ${fmtDay(btApplied.from)} ～ ${fmtDay(btApplied.to)} · 目前 tick ${
-        btTickInfo ? fmtTickTime(btTickInfo.ts) : "—"
+        btTickInfo ? fmtTickTime(btTickInfo.ts, btTickInfo.date) : "—"
       }（逐筆 tick 模擬）`;
     }
     const first = revealedBars[0];
     const last = revealedBars[revealedBars.length - 1];
     if (!first || !last) return "計算範圍：尚無K棒";
-    return `計算範圍：${fmtBarTime(first.ts)} ～ ${fmtBarTime(last.ts)}（目前載入的 ${revealedBars.length.toLocaleString()} 根K棒，一般模式以收盤價模擬）`;
-  }, [mode, btApplied, btTickInfo, revealedBars]);
+    return `計算範圍：${fmtBarDateTime(first, tf)} ～ ${fmtBarDateTime(last, tf)}（目前載入的 ${revealedBars.length.toLocaleString()} 根K棒，一般模式以收盤價模擬）`;
+  }, [mode, btApplied, btTickInfo, revealedBars, tf]);
   const tradeMarkers = useMemo<TradeMarker[]>(() => {
     if (!strategyOn) return [];
     const markers: TradeMarker[] = [];
@@ -1753,7 +1754,7 @@ export function App() {
         {readoutBar ? (
           <>
             <span className="text-[#d6deeb]">
-              {fmtDay(readoutBar.day)} {tf !== "1d" ? fmtTaipei(readoutBar.ts, tf).slice(6) : ""}
+              {fmtDay(readoutBar.day)} {tf !== "1d" ? fmtTimeTaipei(readoutBar.ts) : ""}
             </span>
             <span>開 {readoutBar.o.toLocaleString()}</span>
             <span>高 {readoutBar.h.toLocaleString()}</span>
@@ -1802,7 +1803,7 @@ export function App() {
                   {f.kind === "top" ? "頂分型" : "底分型"}
                   {f.marked && <span style={{ color: "#f5c542" }}>★</span>}{" "}
                   {f.price.toLocaleString()}
-                  {confirmBar && `（確認 ${fmtTaipei(confirmBar.ts, tf)}）`}{" "}
+                  {confirmBar && `（確認 ${fmtBarLabel(confirmBar, tf)}）`}{" "}
                   涵蓋量 {f.volume.toLocaleString()}（{f.barCount}根）{" "}
                   {fractalCompareText(f)}
                 </span>
@@ -2051,7 +2052,7 @@ export function App() {
           <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-xs text-[#aeb9cc]">
             {btTickInfo ? (
               <>
-                <span className="text-[#d6deeb]">Tick {fmtTickTime(btTickInfo.ts)}</span>
+                <span className="text-[#d6deeb]">Tick {fmtTickTime(btTickInfo.ts, btTickInfo.date)}</span>
                 <span>
                   價{" "}
                   <span style={{ color: btForming && btTickInfo.p >= btForming.o ? upColor : downColor }}>

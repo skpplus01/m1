@@ -1,132 +1,78 @@
-# 台指期 Tradovate 看盤介面 v17 完整匯出
+# 台指期 Tradovate 看盤介面 最新版 code 匯出
 
 - Artifact：台指期 Tradovate 看盤介面（slug：`tai-zhi-qi-tradovate-kan-pan-jie-mian`）
-- 版本：v17（目前最新版快照）
-- 匯出時間：2026-12-13T22:49:57.114789+08:00
+- 對應版本：v20（匯出當下最新版；GitHub 上一版 code 快照為 v17）
+- 匯出時間：2026-12-13T23:43:36.998623+08:00
 - 來源目錄：`/home/hatch/workspace/ts-spaces/tai-zhi-qi-tradovate-kan-pan-jie-mian`
-- 匯出方式：原始碼逐檔複製；資料庫先以 SQLite backup API 建立一致性快照，再從快照匯出 SQL dump 與各表 CSV.gz。
-- 資料庫 integrity_check：`ok`
+- 匯出方式：完整原始碼與設定檔逐檔複製，保持原目錄結構；排除 `node_modules/`、build 產物（`client/dist/`、`client/dist-cvm/`、`server/dist/`、`.space-build/`、`.space-build-cvm/`）、TypeScript 快取（`.tsbuildinfo*`）、audit 紀錄、`.harness/` 內部狀態、`app.db`/`app.db-wal`/`app.db-shm` 與任何密鑰/token（原始碼中無密鑰，匯出後已掃描確認）。
 
 ## 內容總覽
 
 ```text
-taifex-v17-export/
+taifex-latest-export/
 ├── EXPORT.md          本說明
-├── SHA256SUMS         全部匯出檔案的 SHA-256（不含 SHA256SUMS 本身）
-├── code/              完整原始碼與設定（保持原目錄結構）
-└── data/              資料庫 schema、完整 SQL dump、各表 CSV.gz、manifest.json
+├── SHA256SUMS         code/ 逐檔與 EXPORT.md 的 SHA-256（不含 SHA256SUMS 本身）
+└── code/              完整原始碼與設定（保持原目錄結構）
 ```
 
-code/ 共 26 個檔案、326,496 bytes。
+code/ 共 27 個檔案、345,134 bytes。
 
-## 資料覆蓋
+## 資料未重新匯出
 
-- 已匯入交易日：2011-01-03 ～ 2026-12-11
-- catalog 狀態：imported 3,906、fake（非交易日假檔）885、failed 2
-- failed 日期保留在 catalog 中（2016-01-28、2026-11-23），每日排程會重試；fake 為來源資料夾中的非交易日假 ZIP。
-- 逐筆 TICK 不存資料庫：回測時由 server action `getDayTicks` 即時下載並解析該交易日檔案，因此資料匯出的是 catalog 與 1分/5分/60分/日K彙整表。
+本次只匯出 code，資料未重新匯出。資料維持 GitHub `skpplus01/m1` 上 v17 全量匯出（2011-01-03～2026-12-11、3,906 個交易日，含 `data/database.sql.gz` 與各表 CSV.gz）加上每日增量同步（`data/incremental/YYYY-MM-DD.csv.gz`，基準日 2026-12-11）。還原資料方式見 v17 的 EXPORT.md。
 
-## 資料表清單
+## 相對 v17 code 快照的變更
 
-| 資料表 | 列數 | CSV 檔 | CSV 未壓縮 bytes | CSV.gz bytes |
-|---|---:|---|---:|---:|
-| `__drizzle_migrations` | 2 | `data/__drizzle_migrations.csv.gz` | 183 | 176 |
-| `bars_1d` | 3,906 | `data/bars_1d.csv.gz` | 273,518 | 95,494 |
-| `bars_1m` | 3,082,063 | `data/bars_1m.csv.gz` | 208,173,322 | 37,228,101 |
-| `bars_5m` | 625,930 | `data/bars_5m.csv.gz` | 42,747,561 | 8,769,124 |
-| `bars_60m` | 52,231 | `data/bars_60m.csv.gz` | 3,628,511 | 948,012 |
-| `catalog` | 4,793 | `data/catalog.csv.gz` | 440,478 | 204,986 |
-| `sqlite_sequence` | 0 | `data/sqlite_sequence.csv.gz` | 9 | 55 |
-
-- `data/schema.sql`：1,781 bytes（建表與索引 DDL）
-- `data/database.sql.gz`：49,304,575 bytes（未壓縮 387,258,333 bytes；完整 schema + 全部資料列，為權威還原來源）
-- `data/manifest.json`：每張表的欄位、列數、檔案大小與 SHA-256，以及 code 檔案清單與雜湊。
-- CSV 有標題列，UTF-8、LF 換行；NULL 以 `\N` 表示（與空字串區分）。`sqlite_sequence` 為 SQLite 內部表，v17 中 0 列，僅匯出標題列 CSV，還原時不需手動建立。
+- X 軸交易日修正：日K軸標籤與十字線標籤改用交易日顯示（不再用前一晚夜盤起始時刻曆日）；盤中週期夜盤日期顯示交易日、時間保留實際時刻。交易清單進出場時間、計算範圍、分型確認時間、績效區游標、回測 tick 時間一併改為交易日日期。
+- 分型往回找門檻新規則（頂/底鏡像）：更新暫時底點時若新暫時底點 H 高於前一根 H，往回逐根找第一根 H 高於新暫時底點 H 的K棒，以其 H 為確認門檻前H；往回找到前一個底分型確認棒那根仍找不到，就放棄該暫時底點。頂分型鏡像（往回找第一根 L 低於新暫時頂點 L 者為前L，找到前一個頂分型確認棒仍找不到就放棄）。其餘分型規則不變（形成條件、極值突破優先於確認、嚴格大於/小於、涵蓋量與金色星號等）。
+  - 連帶結果（使用者已確認符合預期）：2024-02-20 暫時底點依新規則放棄、不標底分型；2026-07-09 暫時底點前H往回掃至 47,500，07-10 未突破、不再於 07-10 確認；2026-07-01 頂分型維持。
+- 新增 `client/src/chart.test.ts`（X 軸交易日標籤回歸測試）；`client/src/indicators.test.ts` 增加往回找門檻規則回歸案例。
+- `DATA-PLAN.md` 同步更新上述規則與修正紀錄。
+- 其餘檔案與 v17 快照相同（server actions/schema、migrations、策略、指標開關、逐筆 TICK 回測等未變更）。
 
 ## code/ 檔案清單
 
 | 檔案 | bytes |
 |---|---:|
 | `code/AGENTS.md` | 1,068 |
-| `code/DATA-PLAN.md` | 30,788 |
+| `code/DATA-PLAN.md` | 33,097 |
 | `code/bun.lock` | 19,190 |
 | `code/bunfig.toml` | 497 |
-| `code/icon.webp` | 33,646 |
-| `code/package.json` | 971 |
-| `code/space.json` | 307 |
-| `code/tsconfig.base.json` | 635 |
 | `code/client/build.mjs` | 361 |
 | `code/client/index.html` | 615 |
-| `code/client/tsconfig.json` | 430 |
-| `code/server/tsconfig.json` | 343 |
-| `code/client/src/App.tsx` | 83,927 |
+| `code/client/src/App.tsx` | 84,090 |
 | `code/client/src/api.ts` | 935 |
-| `code/client/src/chart.tsx` | 58,469 |
+| `code/client/src/chart.test.ts` | 2,040 |
+| `code/client/src/chart.tsx` | 59,245 |
 | `code/client/src/globals.d.ts` | 24 |
-| `code/client/src/indicators.test.ts` | 26,607 |
-| `code/client/src/indicators.ts` | 20,121 |
+| `code/client/src/indicators.test.ts` | 36,976 |
+| `code/client/src/indicators.ts` | 23,102 |
 | `code/client/src/main.tsx` | 1,151 |
 | `code/client/src/strategy.ts` | 8,570 |
 | `code/client/src/theme.css` | 1,744 |
-| `code/server/src/actions.ts` | 32,119 |
-| `code/server/src/schema.ts` | 1,606 |
+| `code/client/tsconfig.json` | 430 |
 | `code/drizzle/0001_initial.sql` | 265 |
 | `code/drizzle/0002_tx_bars_and_import_catalog.sql` | 1,755 |
 | `code/drizzle/meta/_journal.json` | 352 |
+| `code/icon.webp` | 33,646 |
+| `code/package.json` | 971 |
+| `code/server/src/actions.ts` | 32,119 |
+| `code/server/src/schema.ts` | 1,606 |
+| `code/server/tsconfig.json` | 343 |
+| `code/space.json` | 307 |
+| `code/tsconfig.base.json` | 635 |
 
-包含前端（`client/src/`）、後端 actions 與 schema（`server/src/`）、Drizzle migrations（`drizzle/`）、`package.json`、`bun.lock`、`bunfig.toml`、TypeScript 設定、`space.json`、`DATA-PLAN.md`、`AGENTS.md` 與 `icon.webp`。
+包含前端（`client/src/`，含測試檔）、後端 actions 與 schema（`server/src/`）、Drizzle migrations（`drizzle/`）、`package.json`、`bun.lock`、`bunfig.toml`、TypeScript 設定、`space.json`、`DATA-PLAN.md`、`AGENTS.md` 與 `icon.webp`。
 
 ## 還原方式
 
-### 1. 只還原資料庫（SQLite）
-
-```bash
-gzip -dc data/database.sql.gz | sqlite3 app.db
-sqlite3 app.db "PRAGMA integrity_check;"
-```
-
-還原後應得到：catalog 4,793 列、bars_1d 3,906、bars_60m 52,231、bars_5m 625,930、bars_1m 3,082,063、__drizzle_migrations 2。此流程已在匯出時實際測試通過（integrity_check = ok，列數與來源一致）。
-
-若只要建空表：`sqlite3 app.db < data/schema.sql`。若要用 CSV 匯入，先套 schema.sql，再逐表匯入（注意 `\N` 需轉回 NULL；一般情況直接用 SQL dump 即可，不需 CSV）。
-
-### 2. 還原成 Muse / Hatch web artifact
-
 1. 將 `code/` 內容放回 artifact 目錄（保持結構，`space.json` 在根目錄）。
-2. 依上一節把 `data/database.sql.gz` 還原為 artifact 根目錄的 `app.db`（還原前確保沒有舊的 `app.db-wal` / `app.db-shm` 殘留）。
-3. 由 artifact runtime 安裝相依套件並建置（`package.json` 的 `@hatch/space-sdk` 指向 Hatch 本機套件路徑，需在 Hatch 環境中安裝）。
-4. 重新註冊每日排程（見下）。
-
-### 3. 在一般環境安裝 / 建置
-
-```bash
-cd code
-bun install
-bun run typecheck
-bun run build
-```
-
-注意：`package.json` 中 `@hatch/space-sdk` 為 `file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz`，且 client/server 使用該 SDK 的 action、DB 與建置 API。離開 Hatch 環境時，必須提供相容的 SDK 或改寫這層介面，否則無法直接 `bun install` / 執行；原始碼本身完整無缺。
-
-### 4. 每日排程設定
-
-排程不屬於 code，需在還原環境重新註冊：
-
-- 頻率：每日 07:56:15（Asia/Taipei）
-- 動作：呼叫 artifact action `importData`，參數 `{"budgetMs":480000,"maxFiles":5000,"refreshCatalog":true}`
-- 效果：重新掃描公開 Drive 資料夾（TaifexRPT）找新交易日、匯入新日K資料並重試 failed 日期。資料來源為公開資料夾，不需任何憑證；folder ID 寫在 `code/server/src/actions.ts` 與 `code/DATA-PLAN.md`。
-
-## 未匯出 / 無法匯出的部分
-
-- `node_modules/`、build 產物（`client/dist/`、`server/dist/`、`.space-build/` 等）、TypeScript 快取（`.tsbuildinfo`）、audit 紀錄與 `.harness/` 內部狀態：皆可由原始碼重建，故排除。
-- `app.db` 二進位檔與 WAL/SHM：資料已完整以 SQL dump + CSV.gz 匯出，不另附二進位 DB。
-- Hatch runtime 與 `@hatch/space-sdk` 本體、artifact 版本歷史（v1～v17）、排程註冊本身、GitHub 連接授權：屬平台狀態，不在 artifact 目錄內，無法隨 code 匯出；還原時依上節重新設定。
-- server 記憶體中的逐日 TICK 快取與前端 UI 即時狀態（指標開關、回測位置等）：屬執行期狀態，未持久化，不在匯出範圍。
-- 密鑰/憑證：原始碼中無任何密鑰（已掃描確認）；資料來源為公開 Drive 資料夾。
+2. 資料依 v17 全量匯出還原（`gzip -dc data/database.sql.gz | sqlite3 app.db`，還原前確保沒有舊的 `app.db-wal`/`app.db-shm` 殘留），再視需要套用 `data/incremental/` 每日增量。
+3. 由 artifact runtime 安裝相依套件並建置（`package.json` 的 `@hatch/space-sdk` 指向 Hatch 本機套件路徑，需在 Hatch 環境中安裝；離開 Hatch 環境須提供相容 SDK 或改寫該層介面）。
+4. 重新註冊每日排程：每日 07:56（Asia/Taipei）呼叫 artifact action `importData`，參數 `{"budgetMs":480000,"maxFiles":5000,"refreshCatalog":true}`；每日增量同步至 GitHub 的排程亦需在還原環境重新設定。
 
 ## 驗證紀錄（匯出時執行）
 
-- code 26 個檔案與來源逐檔比對 SHA-256：全部一致。
-- 全部 `.gz` 通過 `gzip -t`；CSV 行數 = 列數 + 1（標題列），1分K為 3,082,064 行。
-- `database.sql.gz` 實際還原至暫存 SQLite：integrity_check ok，六張表列數與來源一致。
-- `schema.sql` 可單獨套用到空資料庫。
-- 用 `sha256sum -c SHA256SUMS` 可驗證全部檔案完整性。
+- code 27 個檔案與來源逐檔比對 SHA-256：全部一致。
+- 密鑰掃描：對 code/ 全檔掃描常見密鑰/token 樣式（private key、GitHub/AWS/Google token、password/secret/api-key 指派等），無命中；資料來源為公開 Drive 資料夾，folder ID 寫在 `code/server/src/actions.ts` 與 `code/DATA-PLAN.md`，不需憑證。
+- 用 `sha256sum -c SHA256SUMS`（在 taifex-latest-export/ 下）可驗證全部檔案完整性。

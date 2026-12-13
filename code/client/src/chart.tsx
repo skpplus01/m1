@@ -77,18 +77,36 @@ const COLORS = {
   crosshair: "#54657d",
 };
 
-export function fmtTaipei(ts: number, tf: Tf): string {
-  const d = new Date(ts + 8 * 3600_000);
-  const y = d.getUTCFullYear();
-  const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const da = String(d.getUTCDate()).padStart(2, "0");
-  const hh = String(d.getUTCHours()).padStart(2, "0");
-  const mi = String(d.getUTCMinutes()).padStart(2, "0");
-  return tf === "1d" ? `${y}/${mo}/${da}` : `${mo}/${da} ${hh}:${mi}`;
-}
-
 export function fmtDay(day: string): string {
   return day.replaceAll("-", "/");
+}
+
+/** Taipei wall-clock time of day (HH:MM) for an epoch-ms instant. */
+export function fmtTimeTaipei(ts: number): string {
+  const d = new Date(ts + 8 * 3600_000);
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mi = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${hh}:${mi}`;
+}
+
+/**
+ * X-axis / crosshair label for a bar. The date always comes from the
+ * bar's trading day (`day`), never from `ts`: a daily bar's ts is the
+ * previous calendar evening's 15:00 night-session open, and intraday
+ * night-session bars likewise start the evening before their trading
+ * day, so formatting the date from ts shifts every label one day back
+ * (-1). The intraday time-of-day still comes from ts (the bar's actual
+ * Taipei wall-clock start).
+ */
+export function fmtBarLabel(bar: { day: string; ts: number }, tf: Tf): string {
+  if (tf === "1d") return fmtDay(bar.day);
+  return `${bar.day.slice(5).replace("-", "/")} ${fmtTimeTaipei(bar.ts)}`;
+}
+
+/** Full trading-day date (+ intraday time) for readouts and ranges. */
+export function fmtBarDateTime(bar: { day: string; ts: number }, tf: Tf): string {
+  if (tf === "1d") return fmtDay(bar.day);
+  return `${fmtDay(bar.day)} ${fmtTimeTaipei(bar.ts)}`;
 }
 
 function niceStep(range: number, targetTicks: number): number {
@@ -603,7 +621,7 @@ function drawChart(canvas: HTMLCanvasElement, wrap: HTMLDivElement, p: Props) {
     if ((i - iStart) % labelEvery !== 0) continue;
     const b = bars[i];
     if (!b) continue;
-    ctx.fillText(fmtTaipei(b.ts, p.tf), x(i), plotH + timeH / 2);
+    ctx.fillText(fmtBarLabel(b, p.tf), x(i), plotH + timeH / 2);
   }
   ctx.textAlign = "left";
 
@@ -620,7 +638,7 @@ function drawChart(canvas: HTMLCanvasElement, wrap: HTMLDivElement, p: Props) {
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = "#2a3444";
-      const label = fmtTaipei(b.ts, p.tf);
+      const label = fmtBarLabel(b, p.tf);
       const w = ctx.measureText(label).width + 10;
       ctx.fillRect(Math.min(plotW - w, Math.max(0, cx - w / 2)), plotH + 1, w, timeH - 2);
       ctx.fillStyle = "#d6deeb";
@@ -1277,7 +1295,7 @@ export function EquityChart(props: EquityProps) {
         {crossBar && crossIdx !== null && (
           <span className="text-[#d6deeb]">
             游標 {fmtDay(crossBar.day)}
-            {props.tf !== "1d" ? ` ${fmtTaipei(crossBar.ts, props.tf).slice(6)}` : ""}{" "}
+            {props.tf !== "1d" ? ` ${fmtTimeTaipei(crossBar.ts)}` : ""}{" "}
             {models.map(({ series, model }) => {
               const value = equityValueAt(model, crossIdx);
               const holding = model.holding[crossIdx] ?? false;

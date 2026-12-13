@@ -224,10 +224,10 @@ export interface Fractal {
   price: number;
   /** Raw bar index whose close confirmed the fractal: the first later bar
    * to break the candidate's 前L (top) / 前H (bottom) before the extreme
-   * side broke. 前L/前H is always the low/high of the bar before the
-   * candidate — including after an extreme-breaking bar replaces the
-   * candidate, where it is the low/high of the bar before that
-   * replacement bar (not the replacement bar's own low/high). */
+   * side broke. At formation 前L/前H is the low/high of the bar before
+   * the candidate; after an extreme-breaking replacement it is set by
+   * the scan-back rule documented on computeFractals (never the
+   * candidate's own low/high). */
   confirmIndex: number;
   /** 涵蓋量：total volume of bars index..confirmIndex inclusive (from the
    * final temporary-extreme bar through the confirming bar). */
@@ -252,10 +252,10 @@ interface TemporaryExtreme {
   /** Extreme threshold: the candidate bar's high (top) / low (bottom).
    * Breaking it replaces the candidate with the breaking bar. */
   extreme: number;
-  /** Confirmation threshold: 前L for a top, 前H for a bottom — always
-   * the low/high of the bar before the candidate, at initial formation
-   * and after an extreme-breaking replacement alike (never the
-   * candidate's own low/high). Breaking it — while the extreme is
+  /** Confirmation threshold: 前L for a top, 前H for a bottom. At
+   * formation it is the low/high of the bar before the candidate;
+   * after an extreme-breaking replacement it follows the scan-back
+   * rule on computeFractals. Breaking it — while the extreme is
    * still unbroken — confirms the fractal. */
   confirmThreshold: number;
 }
@@ -270,15 +270,35 @@ interface TemporaryExtreme {
 // the temporary top's H, the temporary top is confirmed as a top
 // fractal; merely breaking the temporary top's own L does not confirm
 // it. If a bar's H > temporary top's H comes first, that bar becomes
-// the new temporary top — its H is the new extreme and the new 前L is
-// the low of the bar before it (not its own L), whether or not it
-// itself satisfies the formation condition against its predecessor —
-// and the old candidate is discarded unmarked. Bottom is the exact
-// mirror: L < previous L and H < previous H forms a temporary bottom
+// the new temporary top (whether or not it itself satisfies the
+// formation condition against its predecessor) and the old candidate
+// is discarded unmarked. The new 前L is set as follows: if the new
+// temporary top's L >= the previous bar's L, 前L is the previous
+// bar's L; but if its L < the previous bar's L (the replacement bar
+// already traded below that L, so it cannot serve as the threshold),
+// scan backwards from the previous bar for the first bar whose L is
+// strictly below the new temporary top's L and use that bar's L as
+// 前L. The scan goes back at most to the previous confirmed top
+// fractal's confirming bar (inclusive); if no such bar exists down to
+// that bar — or down to the start of the data when there is no
+// previous top — the new temporary top is abandoned outright: the
+// candidate is cleared unmarked and the search for the next temporary
+// top resumes with the following bar. Bottom is the exact mirror:
+// L < previous L and H < previous H forms a temporary bottom
 // remembering its L and 前H (the high of the bar before it); a later
 // H > 前H before any L < its L confirms it (breaking its own H alone
 // does not), while an L break first replaces it with the breaking
-// bar, whose 前H is the high of the bar before it.
+// bar. For the replacement, if its H <= the previous bar's H, 前H is
+// the previous bar's H; if its H > the previous bar's H, scan
+// backwards for the first bar whose H is strictly above the new
+// temporary bottom's H and use that H as 前H, scanning back at most
+// to the previous confirmed bottom fractal's confirming bar
+// (inclusive, or the data start if none) — finding none abandons the
+// candidate the same way. (2024-02-20 daily is the bottom abandon
+// case: it replaced the 02-19 temporary bottom with H 18,754 >
+// 02-19's H 18,692, and no bar back to the previous bottom's
+// confirming bar 2024-02-02 has H > 18,754, so it is not a bottom
+// fractal.)
 //
 // Top and bottom candidates are tracked independently and can coexist.
 // All comparisons are strict: equality neither forms a candidate nor
@@ -299,8 +319,10 @@ interface TemporaryExtreme {
 // confirmed top's H is the highest (bottom's L the lowest) of every bar
 // from formation through confirmation. (2026-07-09 daily is the bottom
 // case: it broke both the 2026-07-08 temporary bottom's L and its 前H,
-// so it replaced the candidate and the bottom marks 2026-07-09, not
-// 2026-07-08.)
+// so it replaced the candidate instead of confirming 2026-07-08; its
+// own 前H then comes from the scan-back rule — 2026-07-07's H 47,500,
+// the first H above its H 46,158 scanning back — so it is not
+// confirmed by 2026-07-10's H 46,495.)
 //
 // Only the first `closedCount` bars participate, so in tick replay the
 // still-forming bar can neither form nor confirm a candidate — a marker
@@ -353,6 +375,37 @@ export function computeFractals(bars: Bar[], closedCount = bars.length): Fractal
     else lastBottom = fractal;
     return fractal;
   };
+  // Confirmation threshold for a replacement candidate at bar i, or
+  // null when the candidate must be abandoned. Bottom: if the new
+  // temporary bottom's H <= the previous bar's H, 前H is the previous
+  // bar's H; otherwise scan backwards from the previous bar for the
+  // first H strictly above the new bottom's H, down to the previous
+  // confirmed bottom's confirming bar inclusive (data start if none).
+  // Top mirrors with L. Equality never qualifies a scanned bar.
+  const replacementThreshold = (
+    kind: "top" | "bottom",
+    i: number,
+    bar: Bar,
+  ): number | null => {
+    const prevBar = bars[i - 1];
+    if (!prevBar) return null;
+    if (kind === "bottom") {
+      if (bar.h <= prevBar.h) return prevBar.h;
+      const bound = lastBottom ? lastBottom.confirmIndex : 0;
+      for (let j = i - 1; j >= bound; j--) {
+        const scanned = bars[j];
+        if (scanned && scanned.h > bar.h) return scanned.h;
+      }
+      return null;
+    }
+    if (bar.l >= prevBar.l) return prevBar.l;
+    const bound = lastTop ? lastTop.confirmIndex : 0;
+    for (let j = i - 1; j >= bound; j--) {
+      const scanned = bars[j];
+      if (scanned && scanned.l < bar.l) return scanned.l;
+    }
+    return null;
+  };
 
   for (let i = 0; i < n; i++) {
     const bar = bars[i];
@@ -361,11 +414,16 @@ export function computeFractals(bars: Bar[], closedCount = bars.length): Fractal
 
     // Top side. The H (extreme) break is checked first, so a same-bar
     // double break updates the temporary top instead of confirming it.
-    // On update the new 前L is the low of the bar before the breaking
-    // bar (prev always exists: a candidate implies i >= 1).
+    // On update the new 前L follows the scan-back rule; when no
+    // threshold exists the candidate is abandoned (cleared, and this
+    // bar does not re-form one — the search resumes next bar).
     if (top) {
       if (bar.h > top.extreme) {
-        top = { index: i, extreme: bar.h, confirmThreshold: prev ? prev.l : bar.l };
+        const threshold = replacementThreshold("top", i, bar);
+        top =
+          threshold === null
+            ? null
+            : { index: i, extreme: bar.h, confirmThreshold: threshold };
       } else if (bar.l < top.confirmThreshold) {
         out.push(confirm("top", top, i));
         top = null;
@@ -376,10 +434,15 @@ export function computeFractals(bars: Bar[], closedCount = bars.length): Fractal
 
     // Bottom side (mirror image): the L (extreme) break wins a double
     // break, updating the temporary bottom instead of confirming it;
-    // the new 前H is the high of the bar before the breaking bar.
+    // the new 前H follows the scan-back rule, abandoning the
+    // candidate when no threshold exists.
     if (bottom) {
       if (bar.l < bottom.extreme) {
-        bottom = { index: i, extreme: bar.l, confirmThreshold: prev ? prev.h : bar.h };
+        const threshold = replacementThreshold("bottom", i, bar);
+        bottom =
+          threshold === null
+            ? null
+            : { index: i, extreme: bar.l, confirmThreshold: threshold };
       } else if (bar.h > bottom.confirmThreshold) {
         out.push(confirm("bottom", bottom, i));
         bottom = null;
