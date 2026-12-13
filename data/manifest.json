@@ -1,0 +1,287 @@
+{
+  "artifact": "台指期 Tradovate 看盤介面",
+  "slug": "tai-zhi-qi-tradovate-kan-pan-jie-mian",
+  "version": "v17",
+  "exported_at": "2026-12-13T22:49:57.114789+08:00",
+  "source_directory": "/home/hatch/workspace/ts-spaces/tai-zhi-qi-tradovate-kan-pan-jie-mian",
+  "database_integrity_check": "ok",
+  "coverage": {
+    "catalog_status_counts": {
+      "failed": 2,
+      "fake": 885,
+      "imported": 3906
+    },
+    "imported_min_day": "2011-01-03",
+    "imported_max_day": "2026-12-11",
+    "bars_1d_min_trading_day": "2011-01-03",
+    "bars_1d_max_trading_day": "2026-12-11"
+  },
+  "schema_file": "schema.sql",
+  "schema_bytes": 1781,
+  "schema_sha256": "2b435b8845beb4528b09da1e305859947e41e3a9c9fa9772eabc5f5621581041",
+  "sql_dump_file": "database.sql.gz",
+  "sql_dump_uncompressed_bytes": 387258333,
+  "sql_dump_gzip_bytes": 49304575,
+  "sql_dump_sha256": "ea4b4934d96f21dc2e7e7478a64c96c5a1db9c494f5bf55007eb5c5b84b1cba4",
+  "tables": [
+    {
+      "table": "__drizzle_migrations",
+      "rows": 2,
+      "columns": [
+        "id",
+        "hash",
+        "created_at"
+      ],
+      "csv_file": "__drizzle_migrations.csv.gz",
+      "csv_uncompressed_bytes": 183,
+      "csv_gzip_bytes": 176,
+      "csv_sha256": "8efdddf15dd7c7c292dd9bb39bb41b60a106f6821f7f6f276ed38563b2d657e0",
+      "null_marker": "\\N"
+    },
+    {
+      "table": "bars_1d",
+      "rows": 3906,
+      "columns": [
+        "s",
+        "trading_day",
+        "ts",
+        "contract",
+        "o",
+        "h",
+        "l",
+        "c",
+        "v"
+      ],
+      "csv_file": "bars_1d.csv.gz",
+      "csv_uncompressed_bytes": 273518,
+      "csv_gzip_bytes": 95494,
+      "csv_sha256": "6dcd0b2c4b4b4d28504e8353c4639a792a045df1061168b397f2c37973098a85",
+      "null_marker": "\\N"
+    },
+    {
+      "table": "bars_1m",
+      "rows": 3082063,
+      "columns": [
+        "s",
+        "trading_day",
+        "ts",
+        "contract",
+        "o",
+        "h",
+        "l",
+        "c",
+        "v"
+      ],
+      "csv_file": "bars_1m.csv.gz",
+      "csv_uncompressed_bytes": 208173322,
+      "csv_gzip_bytes": 37228101,
+      "csv_sha256": "656b1590ae99ad97465bf1fd90820b9308d380f756a3c19b7b7ce0db570b53db",
+      "null_marker": "\\N"
+    },
+    {
+      "table": "bars_5m",
+      "rows": 625930,
+      "columns": [
+        "s",
+        "trading_day",
+        "ts",
+        "contract",
+        "o",
+        "h",
+        "l",
+        "c",
+        "v"
+      ],
+      "csv_file": "bars_5m.csv.gz",
+      "csv_uncompressed_bytes": 42747561,
+      "csv_gzip_bytes": 8769124,
+      "csv_sha256": "50c8a09eed865c31f02ba32402e55b65adfddc61293f2ed94d93531d2258e564",
+      "null_marker": "\\N"
+    },
+    {
+      "table": "bars_60m",
+      "rows": 52231,
+      "columns": [
+        "s",
+        "trading_day",
+        "ts",
+        "contract",
+        "o",
+        "h",
+        "l",
+        "c",
+        "v"
+      ],
+      "csv_file": "bars_60m.csv.gz",
+      "csv_uncompressed_bytes": 3628511,
+      "csv_gzip_bytes": 948012,
+      "csv_sha256": "b74d3358200d4f633c36bb07916bad62cfa5abec68e9e478b0557f443c65d6be",
+      "null_marker": "\\N"
+    },
+    {
+      "table": "catalog",
+      "rows": 4793,
+      "columns": [
+        "date",
+        "file_id",
+        "status",
+        "contract",
+        "ticks",
+        "bars_1m",
+        "volume",
+        "error",
+        "updated_at"
+      ],
+      "csv_file": "catalog.csv.gz",
+      "csv_uncompressed_bytes": 440478,
+      "csv_gzip_bytes": 204986,
+      "csv_sha256": "09d7d44e3a6a247d741e102866ff3482d44ea354ded98577586ffba0d25fcd4a",
+      "null_marker": "\\N"
+    },
+    {
+      "table": "sqlite_sequence",
+      "rows": 0,
+      "columns": [
+        "name",
+        "seq"
+      ],
+      "csv_file": "sqlite_sequence.csv.gz",
+      "csv_uncompressed_bytes": 9,
+      "csv_gzip_bytes": 55,
+      "csv_sha256": "620f69b880b05d817149d5db986a7f8093aed8b9afa2cb98887348d09017919c",
+      "null_marker": "\\N"
+    }
+  ],
+  "code_files": [
+    {
+      "path": "AGENTS.md",
+      "bytes": 1068,
+      "sha256": "91dcc9f60559d38057b72738fa0e666e8a43f96b522bc50c21065813b32fd194"
+    },
+    {
+      "path": "DATA-PLAN.md",
+      "bytes": 30788,
+      "sha256": "99e69966fb39e76f6e2388ec82fc33fe7e8be003e16780ac157f357eec77216b"
+    },
+    {
+      "path": "bun.lock",
+      "bytes": 19190,
+      "sha256": "2a00eba4f49b7e7d53534339ae767166ecf9dd8d066ec609ed9f7dffce663074"
+    },
+    {
+      "path": "bunfig.toml",
+      "bytes": 497,
+      "sha256": "77c99038fe2cbbdb274e3b324fc20cd0a02a3d3c1db2674d8703e0d2c8b7145e"
+    },
+    {
+      "path": "icon.webp",
+      "bytes": 33646,
+      "sha256": "3eb5e48145c3a0f8015e4edae30546c6d101dff100d006ee5465d5a510931683"
+    },
+    {
+      "path": "package.json",
+      "bytes": 971,
+      "sha256": "552ec9ca6ac3d8a4acf04a20dae25490addb36d1f86942ab3eba0cfa0850c5d9"
+    },
+    {
+      "path": "space.json",
+      "bytes": 307,
+      "sha256": "519c01a1cfb40839d824ba45dc8b24e1595f403f922fbe694037f3bf20324708"
+    },
+    {
+      "path": "tsconfig.base.json",
+      "bytes": 635,
+      "sha256": "1000b5fb48cee172a53a1ad37c821330b3f48b227f4fc580070b393e1d80ba1f"
+    },
+    {
+      "path": "client/build.mjs",
+      "bytes": 361,
+      "sha256": "e828666e5d505cbc481c7ddddd0d16000832fc26faf4177f3e312db2fdf1c4cc"
+    },
+    {
+      "path": "client/index.html",
+      "bytes": 615,
+      "sha256": "45b40282a5dd11c3e0a8bd8be6e0e30a9f573f17fc6c2dda7e7d2588645b7775"
+    },
+    {
+      "path": "client/tsconfig.json",
+      "bytes": 430,
+      "sha256": "d9cc6609a832013b9cdb0d81c0c997a426e20b94c93fee3fa1472916bb42c971"
+    },
+    {
+      "path": "server/tsconfig.json",
+      "bytes": 343,
+      "sha256": "5698f6c130a85287640ab69e8ea859d49aba21266333a68494afc52e92c335a5"
+    },
+    {
+      "path": "client/src/App.tsx",
+      "bytes": 83927,
+      "sha256": "6a191d51268768835ee71b5b9e4c46664791d58880400842f5856d7a063a5c04"
+    },
+    {
+      "path": "client/src/api.ts",
+      "bytes": 935,
+      "sha256": "b37eff4d0ae161ae983d7fe49eab48f352dd64b832deb93d6298d7e689885f69"
+    },
+    {
+      "path": "client/src/chart.tsx",
+      "bytes": 58469,
+      "sha256": "7541822740b724c9ec3ef311bd34757ab1f74bd060a850f2ab9f3d74f10e5be1"
+    },
+    {
+      "path": "client/src/globals.d.ts",
+      "bytes": 24,
+      "sha256": "35d26ea66c86da9701e4f4b467913481ffeae910761cea34c775c5dacb7f8eaa"
+    },
+    {
+      "path": "client/src/indicators.test.ts",
+      "bytes": 26607,
+      "sha256": "abde49e6079ed2d4dcbe802129405596e1262e96436e21bd65bacd75239e1ca1"
+    },
+    {
+      "path": "client/src/indicators.ts",
+      "bytes": 20121,
+      "sha256": "22a8981fd26ba81d0a47c76825a8feca2f62826bad49765c917682f4af77120e"
+    },
+    {
+      "path": "client/src/main.tsx",
+      "bytes": 1151,
+      "sha256": "300d8cb852036ce595743f0941fe91a34f16714730d40718ff6712e6d9253b2a"
+    },
+    {
+      "path": "client/src/strategy.ts",
+      "bytes": 8570,
+      "sha256": "c1d72d05a086fd52b2b2dd22de08c351eb44d68e023b535e33623a0e55631aae"
+    },
+    {
+      "path": "client/src/theme.css",
+      "bytes": 1744,
+      "sha256": "9b8234ecf668ef053a34c1624f6189055cf971f0aac668bbeff586b2d70f401c"
+    },
+    {
+      "path": "server/src/actions.ts",
+      "bytes": 32119,
+      "sha256": "0d2c1d5a6ff27c1db2e69286eecba84f0bd805a828612d794706101cdddd44e6"
+    },
+    {
+      "path": "server/src/schema.ts",
+      "bytes": 1606,
+      "sha256": "073ef41b7d4adc6102845da9002d4d1924006fc582310928bfaf61813411cefa"
+    },
+    {
+      "path": "drizzle/0001_initial.sql",
+      "bytes": 265,
+      "sha256": "9d0ce3a4104592ad945fa542a9a987544fd27f214e2214f15af1b9d1c38ea8f4"
+    },
+    {
+      "path": "drizzle/0002_tx_bars_and_import_catalog.sql",
+      "bytes": 1755,
+      "sha256": "6273b545cf825118fbc43ea4c78bb0340077f92a33e2a16a09c7a476f5afdd0e"
+    },
+    {
+      "path": "drizzle/meta/_journal.json",
+      "bytes": 352,
+      "sha256": "921d5fa06623f9440809e0c476c4093775327d058db44e5b8a7f90fa2133a432"
+    }
+  ]
+}
