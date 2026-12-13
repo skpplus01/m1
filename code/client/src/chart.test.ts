@@ -4,7 +4,12 @@
 // take the date from the trading day (`day`), keeping only the
 // time-of-day from ts. Run: bun test client/src/chart.test.ts
 import { describe, expect, test } from "bun:test";
-import { fmtBarDateTime, fmtBarLabel } from "./chart";
+import {
+  applyIndicatorToggle,
+  fmtBarDateTime,
+  fmtBarLabel,
+  type Toggles,
+} from "./chart";
 
 // Epoch ms of a Taipei wall-clock time.
 function taipei(y: number, mo: number, d: number, hh: number, mi: number): number {
@@ -42,5 +47,51 @@ describe("fmtBarLabel: date from trading day, not ts", () => {
     expect(fmtBarLabel({ day: "2026-12-11", ts: taipei(2026, 12, 11, 8, 45) }, "60m")).toBe(
       "12/11 08:45",
     );
+  });
+});
+
+// 日K分型遮罩 and 日K星號分型遮罩 are mutually exclusive: turning either
+// on turns the other off so their background colors never stack.
+describe("applyIndicatorToggle: mask mutual exclusion", () => {
+  const base: Toggles = {
+    ma5: false,
+    ma10: false,
+    ma20: false,
+    maMax: false,
+    maMin: false,
+    boll: false,
+    vmc: false,
+    fractal: false,
+    dailyMask: false,
+    dailyStarMask: false,
+    kd: false,
+    rsi: false,
+    macd: false,
+  };
+
+  test("turning on the star mask turns off the plain mask, and vice versa", () => {
+    const plain = applyIndicatorToggle(base, "dailyMask", true);
+    expect(plain.dailyMask).toBe(true);
+    expect(plain.dailyStarMask).toBe(false);
+
+    const star = applyIndicatorToggle(plain, "dailyStarMask", true);
+    expect(star.dailyStarMask).toBe(true);
+    expect(star.dailyMask).toBe(false);
+
+    const plainAgain = applyIndicatorToggle(star, "dailyMask", true);
+    expect(plainAgain.dailyMask).toBe(true);
+    expect(plainAgain.dailyStarMask).toBe(false);
+  });
+
+  test("turning a mask off does not turn the other on; other toggles are unaffected", () => {
+    const star = applyIndicatorToggle(base, "dailyStarMask", true);
+    const off = applyIndicatorToggle(star, "dailyStarMask", false);
+    expect(off.dailyStarMask).toBe(false);
+    expect(off.dailyMask).toBe(false);
+
+    const withMa = applyIndicatorToggle(star, "ma5", true);
+    expect(withMa.ma5).toBe(true);
+    expect(withMa.dailyStarMask).toBe(true);
+    expect(withMa.dailyMask).toBe(false);
   });
 });

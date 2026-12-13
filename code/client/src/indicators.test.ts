@@ -6,9 +6,19 @@
 // replacement did not already trade past it, otherwise the first
 // strictly-beyond low/high found scanning backwards (at most to the
 // previous same-kind fractal's confirming bar) — finding none abandons
-// the candidate. Run: bun test client/src/indicators.test.ts
+// the candidate. Adjacent same-kind confirmed fractals whose ranges
+// overlap (earlier rightmost/confirming bar >= later leftmost bar,
+// i.e. the bar before its extreme bar) then merge: the more extreme
+// constituent is retained, covered volumes sum, and the star mark
+// compares over the merged sequence. Run: bun test
+// client/src/indicators.test.ts
 import { describe, expect, test } from "bun:test";
-import { computeFractals as computeFractalsFull, type Bar } from "./indicators";
+import {
+  computeDailyFractalMaskSegments,
+  computeFractals as computeFractalsFull,
+  dailyFractalMaskAt,
+  type Bar,
+} from "./indicators";
 
 // Existing shape tests assert kind/index/price/confirmIndex only; the
 // covered-volume fields are asserted in their own describe block below
@@ -431,7 +441,7 @@ describe("independent top/bottom tracking", () => {
     ]);
   });
 
-  test("alternating confirmations: each side restarts its search after confirming", () => {
+  test("alternating confirmations: each side restarts its search after confirming; overlapping tops merge", () => {
     const f = computeFractals(
       bars([
         [10, 5],
@@ -443,15 +453,18 @@ describe("independent top/bottom tracking", () => {
         [12, 3], // L 3 < 前L 4 confirms top 3
       ]),
     );
+    // Top 3's leftmost bar (index 2, the bar before its extreme) is
+    // top 1's confirming bar, so the ranges overlap and the tops merge,
+    // retaining the higher top 3. The merged top confirms at index 4,
+    // after the bottom, so it sorts after it.
     expect(f).toEqual([
-      { kind: "top", index: 1, price: 12, confirmIndex: 2 },
       { kind: "bottom", index: 2, price: 4, confirmIndex: 3 },
       { kind: "top", index: 3, price: 13, confirmIndex: 4 },
     ]);
   });
 });
 
-describe("confirmation timing / no repaint", () => {
+describe("confirmation timing / no repaint (except the overlap merge)", () => {
   test("forming (unclosed) confirming bar produces no fractal until it closes", () => {
     const topSeq = bars([
       [10, 5],
@@ -474,13 +487,16 @@ describe("confirmation timing / no repaint", () => {
     ]);
   });
 
-  test("a confirmed fractal does not move when later bars make a higher high", () => {
+  test("a confirmed fractal does not move when later bars make a higher high (non-overlapping ranges)", () => {
     const seq = bars([
       [10, 5],
       [12, 7], // temporary top (H 12, 前L 5)
       [11, 4], // confirms top 1; forms temporary bottom (L 4, 前H 12)
-      [15, 10], // confirms bottom 2; forms a new temporary top (H 15, 前L 4)
-      [14, 3], // L 3 < 前L 4 confirms top 3
+      [11, 6], // neither bottom threshold broken; no new top (H equal)
+      [15, 10], // confirms bottom 2; forms a new temporary top
+      //          (H 15, 前L 6; leftmost bar index 3 > top 1's
+      //          confirming bar index 2, so no overlap merge)
+      [14, 3], // L 3 < 前L 6 confirms top 3
     ]);
     const atConfirm = computeFractals(seq, 3);
     expect(atConfirm).toEqual([
@@ -488,8 +504,8 @@ describe("confirmation timing / no repaint", () => {
     ]);
     expect(computeFractals(seq)).toEqual([
       { kind: "top", index: 1, price: 12, confirmIndex: 2 },
-      { kind: "bottom", index: 2, price: 4, confirmIndex: 3 },
-      { kind: "top", index: 3, price: 15, confirmIndex: 4 },
+      { kind: "bottom", index: 2, price: 4, confirmIndex: 4 },
+      { kind: "top", index: 4, price: 15, confirmIndex: 5 },
     ]);
   });
 });
@@ -785,7 +801,11 @@ describe("regression: real TX daily bars 2024-01-29..2024-03-01, scan-back aband
 });
 
 describe("covered volume （涵蓋量） and volume/extreme mark （量價記號）", () => {
-  // Bars from [high, low, volume] triples.
+  // Bars from [high, low, volume] triples. Sequences comparing two
+  // same-kind fractals space them with a neutral bar (volume 999, never
+  // counted) so their ranges do not overlap and merge — merging has its
+  // own describe block below.
+
   function barsV(triples: [number, number, number][]): Bar[] {
     return triples.map(([h, l, v], i) => ({
       s: i,
@@ -816,6 +836,9 @@ describe("covered volume （涵蓋量） and volume/extreme mark （量價記號
         index: 2,
         price: 4,
         confirmIndex: 3,
+        rangeLeftIndex: 1, // bar before the extreme bar
+        rangeRightIndex: 3, // confirming bar
+        mergedCount: 1,
         volume: 50, // 20 + 30, from the replacement bar — not 10+20+30
         barCount: 2,
         prevIndex: null,
@@ -831,15 +854,17 @@ describe("covered volume （涵蓋量） and volume/extreme mark （量價記號
       [12, 7, 1],
       [10, 5, 10], // temporary bottom 1 (L 5, 前H 12)
       [13, 6, 10], // confirms bottom 1: volume 20, price 5
-      [11, 4, 15], // temporary bottom 2 (L 4 < 5, 前H 13)
-      [14, 6, 15], // H 14 > 前H 13 confirms: volume 30 > 20 and 4 < 5
+      [14, 7, 999], // neutral spacing bar (replaces the temporary top)
+      [11, 4, 15], // temporary bottom 2 (L 4 < 5, 前H 14; leftmost
+      //             bar index 3 > bottom 1's confirming bar index 2)
+      [15, 6, 15], // H 15 > 前H 14 confirms: volume 30 > 20 and 4 < 5
     ]);
     const [b1, b2] = bottoms(seq);
     expect(b1?.marked).toBe(false);
     expect(b2).toMatchObject({
-      index: 3,
+      index: 4,
       price: 4,
-      confirmIndex: 4,
+      confirmIndex: 5,
       volume: 30,
       barCount: 2,
       prevIndex: 1,
@@ -854,8 +879,9 @@ describe("covered volume （涵蓋量） and volume/extreme mark （量價記號
       [12, 7, 1],
       [10, 5, 10],
       [13, 8, 10], // bottom 1: volume 20, price 5
-      [12, 7, 15], // temporary bottom 2 (L 7, 前H 13)
-      [14, 8, 15], // confirms: volume 30 > 20 but 7 > 5
+      [14, 9, 999], // neutral spacing bar
+      [12, 7, 15], // temporary bottom 2 (L 7, 前H 14)
+      [15, 8, 15], // confirms: volume 30 > 20 but 7 > 5
     ]);
     expect(bottoms(higher)[1]).toMatchObject({ price: 7, volume: 30, marked: false });
 
@@ -863,8 +889,9 @@ describe("covered volume （涵蓋量） and volume/extreme mark （量價記號
       [12, 7, 1],
       [10, 5, 10],
       [13, 6, 10], // bottom 1: volume 20, price 5
+      [14, 7, 999], // neutral spacing bar
       [11, 5, 15], // temporary bottom 2 (L 5, equal to previous price)
-      [14, 6, 15], // confirms: volume 30 > 20 but low only equal
+      [15, 6, 15], // confirms: volume 30 > 20 but low only equal
     ]);
     expect(bottoms(equal)[1]).toMatchObject({ price: 5, volume: 30, marked: false });
   });
@@ -874,8 +901,9 @@ describe("covered volume （涵蓋量） and volume/extreme mark （量價記號
       [12, 7, 1],
       [10, 5, 10],
       [13, 6, 10], // bottom 1: volume 20, price 5
+      [14, 7, 999], // neutral spacing bar
       [11, 4, 10], // temporary bottom 2 (L 4 < 5)
-      [14, 6, 10], // confirms: volume 20, only equal
+      [15, 6, 10], // confirms: volume 20, only equal
     ]);
     expect(bottoms(equalVol)[1]).toMatchObject({ price: 4, volume: 20, marked: false });
 
@@ -883,8 +911,9 @@ describe("covered volume （涵蓋量） and volume/extreme mark （量價記號
       [12, 7, 1],
       [10, 5, 10],
       [13, 6, 10],
+      [14, 7, 999], // neutral spacing bar
       [11, 4, 5],
-      [14, 6, 5], // confirms: volume 10 < 20
+      [15, 6, 5], // confirms: volume 10 < 20
     ]);
     expect(bottoms(smallerVol)[1]).toMatchObject({ price: 4, volume: 10, marked: false });
   });
@@ -894,13 +923,15 @@ describe("covered volume （涵蓋量） and volume/extreme mark （量價記號
       [10, 5, 1],
       [12, 7, 10], // temporary top 1 (H 12, 前L 5)
       [11, 4, 10], // L 4 < 前L 5 confirms top 1: volume 20, price 12
-      [14, 6, 15], // temporary top 2 (H 14 > 12, 前L 4)
-      [13, 3, 15], // L 3 < 前L 4 confirms: volume 30 > 20 and 14 > 12
+      [9, 3, 999], // neutral spacing bar (replaces the temporary bottom)
+      [14, 6, 15], // temporary top 2 (H 14 > 12, 前L 3; leftmost bar
+      //             index 3 > top 1's confirming bar index 2)
+      [13, 2, 15], // L 2 < 前L 3 confirms: volume 30 > 20 and 14 > 12
     ]);
     const [t1, t2] = tops(markedSeq);
     expect(t1?.marked).toBe(false);
     expect(t2).toMatchObject({
-      index: 3,
+      index: 4,
       price: 14,
       volume: 30,
       prevPrice: 12,
@@ -912,8 +943,9 @@ describe("covered volume （涵蓋量） and volume/extreme mark （量價記號
       [10, 5, 1],
       [12, 7, 10],
       [11, 4, 10],
+      [9, 3, 999], // neutral spacing bar
       [14, 6, 10],
-      [13, 3, 10], // volume 20, only equal
+      [13, 2, 10], // volume 20, only equal
     ]);
     expect(tops(equalVol)[1]).toMatchObject({ price: 14, volume: 20, marked: false });
   });
@@ -935,11 +967,603 @@ describe("covered volume （涵蓋量） and volume/extreme mark （量價記號
       [12, 7, 1],
       [10, 5, 10],
       [13, 6, 10], // bottom 1 (volume 20, price 5); temporary top (H 13, 前L 5)
-      [11, 4, 15], // confirms that top (L 4 < 前L 5, volume 25);
-      //             temporary bottom 2 (L 4, 前H 13)
-      [14, 6, 15], // confirms bottom 2: volume 30 vs previous BOTTOM 20
+      [14, 7, 999], // neutral spacing bar; temporary top replaced (H 14, 前L 6)
+      [11, 4, 15], // confirms that top (L 4 < 前L 6);
+      //             temporary bottom 2 (L 4, 前H 14)
+      [15, 6, 15], // confirms bottom 2: volume 30 vs previous BOTTOM 20
     ]);
     const b2 = bottoms(seq)[1];
     expect(b2).toMatchObject({ prevPrice: 5, prevVolume: 20, marked: true });
+  });
+});
+
+describe("adjacent same-kind overlap merge （相鄰同類分型重疊合併）", () => {
+  // A fractal's range: leftmost = bar before the extreme bar, rightmost
+  // = confirming bar. Adjacent same-kind fractals overlap when the
+  // earlier rightmost >= the later leftmost. The more extreme
+  // constituent is retained, covered volumes sum, the merged range is
+  // the union, and confirmation is the rightmost bar.
+  function barsV(triples: [number, number, number][]): Bar[] {
+    return triples.map(([h, l, v], i) => ({
+      s: i,
+      day: "2026-01-05",
+      ts: i * 60000,
+      contract: "202601",
+      o: l,
+      h,
+      l,
+      c: h,
+      v,
+    }));
+  }
+  const bottoms = (seq: Bar[], closedCount?: number) =>
+    computeFractalsFull(seq, closedCount).filter((f) => f.kind === "bottom");
+  const tops = (seq: Bar[]) => computeFractalsFull(seq).filter((f) => f.kind === "top");
+
+  test("bottom: overlapping pair retains the lower low, sums volume, confirms at the rightmost bar", () => {
+    const seq = barsV([
+      [12, 7, 1],
+      [10, 5, 10], // bottom 1 (L 5, 前H 12)
+      [13, 6, 10], // confirms bottom 1 (range 0..2, volume 20)
+      [11, 4, 15], // bottom 2 (L 4 < 5, 前H 13; leftmost bar index 2
+      //             = bottom 1's confirming bar -> overlap)
+      [14, 6, 15], // confirms bottom 2 (range 2..4, volume 30)
+    ]);
+    expect(bottoms(seq)).toEqual([
+      {
+        kind: "bottom",
+        index: 3, // retained: the lower low
+        price: 4,
+        confirmIndex: 4, // merged rightmost bar
+        rangeLeftIndex: 0, // union of 0..2 and 2..4
+        rangeRightIndex: 4,
+        mergedCount: 2,
+        volume: 50, // 20 + 30
+        barCount: 4, // 2 + 2
+        prevIndex: null,
+        prevPrice: null,
+        prevVolume: null,
+        marked: false,
+      },
+    ]);
+  });
+
+  test("bottom: overlapping pair retains the FIRST bottom when its low is lower; equal lows keep the earlier", () => {
+    const firstLower = barsV([
+      [12, 7, 1],
+      [10, 4, 10], // bottom 1 (L 4, 前H 12)
+      [13, 6, 10], // confirms bottom 1 (volume 20)
+      [11, 5, 15], // bottom 2 (L 5 > 4; leftmost = index 2 -> overlap)
+      [14, 7, 15], // confirms bottom 2 (volume 30)
+    ]);
+    expect(bottoms(firstLower)).toMatchObject([
+      {
+        index: 1, // retained: the first, lower low
+        price: 4,
+        confirmIndex: 4,
+        rangeLeftIndex: 0,
+        rangeRightIndex: 4,
+        mergedCount: 2,
+        volume: 50,
+      },
+    ]);
+
+    const equalLows = barsV([
+      [12, 7, 1],
+      [10, 5, 10], // bottom 1 (L 5)
+      [13, 6, 10], // confirms bottom 1
+      [11, 5, 15], // bottom 2 (L 5, equal; overlapping range)
+      [14, 7, 15], // confirms bottom 2
+    ]);
+    expect(bottoms(equalLows)).toMatchObject([
+      { index: 1, price: 5, confirmIndex: 4, mergedCount: 2, volume: 50 },
+    ]);
+  });
+
+  test("top (mirror): overlapping pair retains the higher high, whether it is the later or the earlier top", () => {
+    const laterHigher = barsV([
+      [10, 5, 1],
+      [12, 7, 10], // top 1 (H 12, 前L 5)
+      [11, 4, 10], // confirms top 1 (range 0..2, volume 20)
+      [14, 6, 15], // top 2 (H 14 > 12; leftmost index 2 -> overlap)
+      [13, 3, 15], // confirms top 2 (range 2..4, volume 30)
+    ]);
+    expect(tops(laterHigher)).toMatchObject([
+      {
+        index: 3,
+        price: 14,
+        confirmIndex: 4,
+        rangeLeftIndex: 0,
+        rangeRightIndex: 4,
+        mergedCount: 2,
+        volume: 50,
+        barCount: 4,
+      },
+    ]);
+
+    const firstHigher = barsV([
+      [10, 5, 1],
+      [14, 7, 10], // top 1 (H 14, 前L 5)
+      [11, 4, 10], // confirms top 1 (volume 20)
+      [13, 6, 15], // top 2 (H 13 < 14; overlapping range)
+      [12, 3, 15], // confirms top 2 (volume 30)
+    ]);
+    expect(tops(firstHigher)).toMatchObject([
+      { index: 1, price: 14, confirmIndex: 4, mergedCount: 2, volume: 50 },
+    ]);
+  });
+
+  test("non-overlapping adjacent bottoms do not merge (later leftmost after earlier confirming bar)", () => {
+    const seq = barsV([
+      [12, 7, 1],
+      [10, 5, 10], // bottom 1 (L 5)
+      [13, 6, 10], // confirms bottom 1 (rightmost index 2)
+      [14, 7, 999], // neutral spacing bar
+      [11, 4, 15], // bottom 2 (leftmost index 3 > 2: no overlap)
+      [15, 6, 15], // confirms bottom 2
+    ]);
+    const bs = bottoms(seq);
+    expect(bs).toHaveLength(2);
+    expect(bs.map((f) => f.mergedCount)).toEqual([1, 1]);
+    expect(bs[1]).toMatchObject({ index: 4, prevIndex: 1, prevVolume: 20 });
+  });
+
+  test("chain merge: three overlapping bottoms merge into one, retaining the lowest, summing all volumes", () => {
+    const seq = barsV([
+      [12, 7, 1],
+      [10, 5, 10], // bottom 1 (L 5, range 0..2, volume 20)
+      [13, 6, 10], // confirms bottom 1
+      [11, 4, 10], // bottom 2 (L 4, range 2..4, volume 20)
+      [14, 6, 10], // confirms bottom 2
+      [12, 5, 10], // bottom 3 (L 5, range 4..6, volume 20; leftmost
+      //             index 4 = merged rightmost -> chains)
+      [15, 7, 10], // confirms bottom 3
+    ]);
+    expect(bottoms(seq)).toMatchObject([
+      {
+        index: 3, // the lowest low (bottom 2)
+        price: 4,
+        confirmIndex: 6,
+        rangeLeftIndex: 0,
+        rangeRightIndex: 6,
+        mergedCount: 3,
+        volume: 60,
+        barCount: 6,
+      },
+    ]);
+  });
+
+  test("merge happens only at the later confirmation: before it, the earlier marker shows unmerged (no lookahead)", () => {
+    const seq = barsV([
+      [12, 7, 1],
+      [10, 5, 10], // bottom 1 (L 5)
+      [13, 6, 10], // confirms bottom 1
+      [11, 4, 15], // bottom 2 forms (unconfirmed)
+      [14, 6, 15], // confirms bottom 2 -> merge
+    ]);
+    // Bottom 1 confirmed, bottom 2 not yet formed/confirmed.
+    expect(bottoms(seq, 3)).toMatchObject([
+      { index: 1, price: 5, confirmIndex: 2, mergedCount: 1, volume: 20 },
+    ]);
+    // Bottom 2 formed but its confirming bar still forming: still the
+    // unmerged bottom 1 (the merge must not happen early).
+    expect(bottoms(seq, 4)).toMatchObject([
+      { index: 1, price: 5, confirmIndex: 2, mergedCount: 1, volume: 20 },
+    ]);
+    // Confirming bar closed: merged, weaker bottom 1 removed.
+    expect(bottoms(seq, 5)).toMatchObject([
+      { index: 3, price: 4, confirmIndex: 4, mergedCount: 2, volume: 50 },
+    ]);
+  });
+
+  test("star mark compares over the merged sequence: summed volume and retained extreme vs previous merged fractal", () => {
+    const seq = barsV([
+      [14, 9, 1],
+      [12, 6, 20], // bottom 0 (L 6, 前H 14)
+      [15, 8, 20], // confirms bottom 0: volume 40, price 6
+      [16, 10, 999], // neutral spacing bar
+      [13, 7, 10], // bottom 1 (L 7, 前H 16; no overlap with bottom 0)
+      [17, 9, 15], // confirms bottom 1: volume 25, price 7
+      [14, 5, 10], // bottom 2 (L 5; leftmost index 5 = bottom 1's
+      //             confirming bar -> merges with bottom 1)
+      [18, 8, 15], // confirms bottom 2: volume 25; merged volume
+      //             25 + 25 = 50 > 40 and retained low 5 < 6 -> marked
+      //             (neither constituent alone would mark)
+      [19, 10, 999], // neutral spacing bar
+      [16, 6, 30], // bottom 3 (L 6; no overlap with the merged bottom)
+      [20, 8, 30], // confirms bottom 3: volume 60 > merged 50 but
+      //             low 6 not below retained 5 -> not marked; its
+      //             previous is the merged bottom, not a constituent
+    ]);
+    const bs = bottoms(seq);
+    expect(bs).toHaveLength(3);
+    expect(bs[1]).toMatchObject({
+      index: 6,
+      price: 5,
+      confirmIndex: 7,
+      mergedCount: 2,
+      volume: 50,
+      prevIndex: 1,
+      prevPrice: 6,
+      prevVolume: 40,
+      marked: true,
+    });
+    expect(bs[2]).toMatchObject({
+      index: 9,
+      price: 6,
+      volume: 60,
+      prevIndex: 6,
+      prevPrice: 5,
+      prevVolume: 50,
+      marked: false,
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 日K分型遮罩：pink from the trading day after a confirmed daily bottom
+// fractal, light green from the trading day after a confirmed daily top
+// fractal, over the merged daily-fractal sequence (a merged fractal's
+// confirming day is its range's rightmost day); the confirming day
+// itself keeps the previous color, replay computes the mask as of the
+// last closed trading day (no lookahead), and the state is keyed by
+// trading day so every timeframe shows the identical mask.
+function dailyBars(
+  pairs: [number, number][],
+  days?: string[],
+): Bar[] {
+  return pairs.map(([h, l], i) => {
+    const day =
+      days?.[i] ??
+      new Date(Date.UTC(2026, 0, 5 + i)).toISOString().slice(0, 10);
+    return {
+      s: i * 1140,
+      day,
+      ts: i * 86400000,
+      contract: "202601",
+      o: l,
+      h,
+      l,
+      c: h,
+      v: 1,
+    };
+  });
+}
+
+describe("daily fractal mask （日K分型遮罩）", () => {
+  // Alternating confirmations, spaced so same-kind ranges never overlap
+  // (no merging in this sequence):
+  //   idx1 bottom (L13, 前H20) confirmed idx2 (H21) -> pink from idx3
+  //   idx3 top    (H22, 前L13) confirmed idx4 (L12) -> green from idx5
+  //   idx4 bottom (L12, 前H22) confirmed idx5 (H23) -> pink from idx6
+  //   idx6 top    (H24, 前L12) confirmed idx7 (L11) -> green from idx8
+  //   idx7 bottom (L11, 前H24) confirmed idx8 (H25) -> pink from idx9
+  const alternating = dailyBars([
+    [20, 15], // 2026-01-05
+    [18, 13], // 2026-01-06 temporary bottom
+    [21, 13], // 2026-01-07 confirms bottom (L equal: no temporary top)
+    [22, 15], // 2026-01-08 temporary top
+    [20, 12], // 2026-01-09 confirms top; temporary bottom
+    [23, 12], // 2026-01-10 confirms bottom (L equal: no temporary top)
+    [24, 14], // 2026-01-11 temporary top
+    [22, 11], // 2026-01-12 confirms top; temporary bottom
+    [25, 11], // 2026-01-13 confirms bottom
+    [24, 12], // 2026-01-14
+  ]);
+
+  test("color flips the trading day AFTER confirmation, never on the confirming day", () => {
+    const segments = computeDailyFractalMaskSegments(alternating);
+    expect(
+      segments.map(({ fromDay, confirmDay, fractalDay, kind, color }) => ({
+        fromDay,
+        confirmDay,
+        fractalDay,
+        kind,
+        color,
+      })),
+    ).toEqual([
+      {
+        fromDay: "2026-01-08",
+        confirmDay: "2026-01-07",
+        fractalDay: "2026-01-06",
+        kind: "bottom",
+        color: "pink",
+      },
+      {
+        fromDay: "2026-01-10",
+        confirmDay: "2026-01-09",
+        fractalDay: "2026-01-08",
+        kind: "top",
+        color: "green",
+      },
+      {
+        fromDay: "2026-01-11",
+        confirmDay: "2026-01-10",
+        fractalDay: "2026-01-09",
+        kind: "bottom",
+        color: "pink",
+      },
+      {
+        fromDay: "2026-01-13",
+        confirmDay: "2026-01-12",
+        fractalDay: "2026-01-11",
+        kind: "top",
+        color: "green",
+      },
+      {
+        fromDay: "2026-01-14",
+        confirmDay: "2026-01-13",
+        fractalDay: "2026-01-12",
+        kind: "bottom",
+        color: "pink",
+      },
+    ]);
+    // Before the first confirmation takes effect: no mask, including on
+    // the confirming day itself; each confirming day keeps the color
+    // already in effect.
+    expect(dailyFractalMaskAt(segments, "2026-01-05")).toBeNull();
+    expect(dailyFractalMaskAt(segments, "2026-01-07")).toBeNull();
+    expect(dailyFractalMaskAt(segments, "2026-01-08")?.color).toBe("pink");
+    expect(dailyFractalMaskAt(segments, "2026-01-09")?.color).toBe("pink");
+    expect(dailyFractalMaskAt(segments, "2026-01-10")?.color).toBe("green");
+    expect(dailyFractalMaskAt(segments, "2026-01-11")?.color).toBe("pink");
+    expect(dailyFractalMaskAt(segments, "2026-01-13")?.color).toBe("green");
+    expect(dailyFractalMaskAt(segments, "2026-01-14")?.color).toBe("pink");
+    // State persists past the last segment until an opposite confirmation.
+    expect(dailyFractalMaskAt(segments, "2026-02-01")?.color).toBe("pink");
+  });
+
+  test("same trading day = same color on every timeframe (lookup is by day only)", () => {
+    const segments = computeDailyFractalMaskSegments(alternating);
+    // 60m / 5m / 1m bars of 2026-01-08 all carry day "2026-01-08".
+    for (const _tf of ["1d", "60m", "5m", "1m"]) {
+      expect(dailyFractalMaskAt(segments, "2026-01-08")?.color).toBe("pink");
+      expect(dailyFractalMaskAt(segments, "2026-01-10")?.color).toBe("green");
+    }
+  });
+
+  test("consecutive same-kind confirmations keep the same color", () => {
+    // Two non-overlapping bottoms confirm (idx2, idx5) with no top
+    // confirmation between: the top candidate (H31, 前L8) is only
+    // replaced (H32 at idx5), never confirmed, so the mask stays pink.
+    const seq = dailyBars([
+      [30, 10], // 2026-01-05
+      [28, 8], //  temporary bottom (L8, 前H30)
+      [31, 9], //  confirms bottom 1 (H31 > 前H30); temporary top (H31, 前L8)
+      [30, 10], // neutral spacing bar; top waits
+      [29, 8], //  temporary bottom 2 (L8 < 10, H29 < 30; 前H30);
+      //          leftmost idx3 > bottom 1's confirming idx2, no merge;
+      //          top waits (L8 = 前L8)
+      [32, 9], //  confirms bottom 2 (H32 > 前H30); replaces temporary top
+      [31, 10], // 2026-01-11
+    ]);
+    const segments = computeDailyFractalMaskSegments(seq);
+    expect(segments.map((s) => [s.fromDay, s.color])).toEqual([
+      ["2026-01-08", "pink"],
+      ["2026-01-11", "pink"],
+    ]);
+    expect(dailyFractalMaskAt(segments, "2026-01-08")?.color).toBe("pink");
+    expect(dailyFractalMaskAt(segments, "2026-01-09")?.color).toBe("pink");
+    expect(dailyFractalMaskAt(segments, "2026-01-10")?.color).toBe("pink");
+    expect(dailyFractalMaskAt(segments, "2026-01-11")?.color).toBe("pink");
+  });
+
+  test("merged daily fractals decide the mask: color from the day after the merged rightmost confirming day", () => {
+    // Raw bottoms idx1 (confirm idx2) and idx3 (confirm idx4) overlap
+    // and merge, retaining idx3; raw tops idx2 (confirm idx3) and idx4
+    // (confirm idx5) overlap and merge, retaining idx4. The mask uses
+    // the merged sequence: pink only from the day after the merged
+    // bottom's confirming day (idx4), green from the day after the
+    // merged top's confirming day (idx5) — the first constituents'
+    // earlier confirmations produce no segments of their own.
+    const seq = dailyBars([
+      [20, 15], // 2026-01-05
+      [18, 13], // bottom 1 (L13, 前H20)
+      [21, 14], // confirms bottom 1; top 1 (H21, 前L13)
+      [20, 12], // confirms top 1; bottom 2 (L12, 前H21) — overlaps bottom 1
+      [22, 13], // confirms bottom 2; top 2 (H22, 前L12) — overlaps top 1
+      [21, 11], // confirms top 2; bottom 3 forms, unconfirmed
+      [20, 12], // 2026-01-11
+    ]);
+    const segments = computeDailyFractalMaskSegments(seq);
+    expect(
+      segments.map(({ fromDay, confirmDay, fractalDay, kind, color }) => ({
+        fromDay,
+        confirmDay,
+        fractalDay,
+        kind,
+        color,
+      })),
+    ).toEqual([
+      {
+        fromDay: "2026-01-10",
+        confirmDay: "2026-01-09", // merged bottom rightmost day
+        fractalDay: "2026-01-08", // retained lower bottom
+        kind: "bottom",
+        color: "pink",
+      },
+      {
+        fromDay: "2026-01-11",
+        confirmDay: "2026-01-10", // merged top rightmost day
+        fractalDay: "2026-01-09", // retained higher top
+        kind: "top",
+        color: "green",
+      },
+    ]);
+    expect(dailyFractalMaskAt(segments, "2026-01-08")).toBeNull();
+    expect(dailyFractalMaskAt(segments, "2026-01-09")).toBeNull();
+    expect(dailyFractalMaskAt(segments, "2026-01-10")?.color).toBe("pink");
+    expect(dailyFractalMaskAt(segments, "2026-01-11")?.color).toBe("green");
+  });
+
+  test("as-of cutoff (tick replay): a later merge does not change earlier colors before it confirms", () => {
+    const seq = dailyBars([
+      [20, 15], // 2026-01-05
+      [18, 13], // bottom 1 (L13, 前H20)
+      [21, 14], // confirms bottom 1; top 1 (H21, 前L13)
+      [20, 12], // confirms top 1; bottom 2 (L12, 前H21)
+      [22, 13], // confirms bottom 2 (merges with bottom 1); top 2
+      [21, 11], // confirms top 2 (merges with top 1)
+      [20, 12], // 2026-01-11
+    ]);
+    // Replay during 2026-01-08: last closed day is 01-07, only bottom 1
+    // has confirmed, so pink applies from 01-08 — the future merge
+    // with bottom 2 must not suppress it early.
+    const during0108 = computeDailyFractalMaskSegments(seq, "2026-01-07");
+    expect(during0108.map((s) => [s.fromDay, s.color])).toEqual([
+      ["2026-01-08", "pink"],
+    ]);
+    // Replay during 2026-01-09: bottom 1 and top 1 confirmed, bottom 2
+    // not yet, so pink then green, still unmerged.
+    const during0109 = computeDailyFractalMaskSegments(seq, "2026-01-08");
+    expect(during0109.map((s) => [s.fromDay, s.color])).toEqual([
+      ["2026-01-08", "pink"],
+      ["2026-01-09", "green"],
+    ]);
+    // After 01-09 closes, bottom 2 confirms and merges: the merged
+    // bottom's segment replaces bottom 1's (pink from 01-10), and the
+    // still-unmerged top 1 segment remains.
+    const after0109 = computeDailyFractalMaskSegments(seq, "2026-01-09");
+    expect(after0109.map((s) => [s.fromDay, s.color, s.fractalDay])).toEqual([
+      ["2026-01-09", "green", "2026-01-07"],
+      ["2026-01-10", "pink", "2026-01-08"],
+    ]);
+  });
+
+  test("a fractal confirmed on the last daily bar has no segment yet (next trading day not in data)", () => {
+    const seq = alternating.slice(0, 3); // bottom confirms on the last bar
+    expect(computeDailyFractalMaskSegments(seq)).toEqual([]);
+  });
+
+  test("effective day is the next TRADING day, skipping weekends", () => {
+    const seq = dailyBars(
+      [
+        [20, 15],
+        [18, 13], // temporary bottom
+        [21, 14], // confirms bottom on Friday
+        [20, 12], // Monday: first pink day
+      ],
+      ["2026-01-07", "2026-01-08", "2026-01-09", "2026-01-12"],
+    );
+    const segments = computeDailyFractalMaskSegments(seq);
+    expect(segments).toHaveLength(1);
+    expect(segments[0]?.confirmDay).toBe("2026-01-09");
+    expect(segments[0]?.fromDay).toBe("2026-01-12");
+    expect(dailyFractalMaskAt(segments, "2026-01-09")).toBeNull();
+    expect(dailyFractalMaskAt(segments, "2026-01-12")?.color).toBe("pink");
+  });
+
+  test("no confirmed daily fractal -> no mask at all", () => {
+    const seq = dailyBars([
+      [10, 5],
+      [11, 6],
+      [12, 7],
+      [13, 8],
+    ]);
+    expect(computeDailyFractalMaskSegments(seq)).toEqual([]);
+    expect(dailyFractalMaskAt([], "2026-01-08")).toBeNull();
+  });
+});
+
+// 日K星號分型遮罩：identical to 日K分型遮罩 except only ★-marked daily
+// fractals (marked over the merged sequence: covered volume larger
+// than the previous same-kind fractal AND extreme more extreme) switch
+// the color. Unmarked confirmations never change the state, there is
+// no mask before the first marked fractal takes effect, and replay
+// as-of cutoff applies the same way.
+describe("daily star fractal mask （日K星號分型遮罩）", () => {
+  // Same alternating sequence as the plain mask tests, with volumes
+  // chosen so exactly two fractals are marked:
+  //   B1 idx1 confirm idx2, vol 2,  first bottom -> unmarked
+  //   T1 idx3 confirm idx4, vol 11, first top -> unmarked
+  //   B2 idx4 confirm idx5, vol 20 > 2,  low 12 < 13 -> ★ marked
+  //   T2 idx6 confirm idx7, vol 20 > 11, high 24 > 22 -> ★ marked
+  //   B3 idx7 confirm idx8, vol 11 < 20, low 11 < 12 -> unmarked
+  const volumes = [1, 1, 1, 1, 10, 10, 10, 10, 1, 1];
+  const seq = dailyBars([
+    [20, 15], // 2026-01-05
+    [18, 13],
+    [21, 13],
+    [22, 15],
+    [20, 12],
+    [23, 12],
+    [24, 14],
+    [22, 11],
+    [25, 11],
+    [24, 12], // 2026-01-14
+  ]).map((bar, i) => ({ ...bar, v: volumes[i] ?? 1 }));
+
+  test("only marked fractals switch color; unmarked ones never do", () => {
+    const segments = computeDailyFractalMaskSegments(seq, undefined, {
+      markedOnly: true,
+    });
+    expect(
+      segments.map(({ fromDay, confirmDay, fractalDay, kind, color, marked }) => ({
+        fromDay,
+        confirmDay,
+        fractalDay,
+        kind,
+        color,
+        marked,
+      })),
+    ).toEqual([
+      {
+        fromDay: "2026-01-11",
+        confirmDay: "2026-01-10",
+        fractalDay: "2026-01-09",
+        kind: "bottom",
+        color: "pink",
+        marked: true,
+      },
+      {
+        fromDay: "2026-01-13",
+        confirmDay: "2026-01-12",
+        fractalDay: "2026-01-11",
+        kind: "top",
+        color: "green",
+        marked: true,
+      },
+    ]);
+    // The plain mask over the same bars has five segments; the star
+    // mask ignores the unmarked B1/T1 entirely (no mask before the
+    // first marked fractal takes effect, including its confirming day).
+    expect(computeDailyFractalMaskSegments(seq)).toHaveLength(5);
+    expect(dailyFractalMaskAt(segments, "2026-01-08")).toBeNull();
+    expect(dailyFractalMaskAt(segments, "2026-01-10")).toBeNull();
+    // Marked bottom: pink from the day after its confirming day.
+    expect(dailyFractalMaskAt(segments, "2026-01-11")?.color).toBe("pink");
+    // Marked top's confirming day keeps pink; green the next day.
+    expect(dailyFractalMaskAt(segments, "2026-01-12")?.color).toBe("pink");
+    expect(dailyFractalMaskAt(segments, "2026-01-13")?.color).toBe("green");
+    // Unmarked B3 confirms 2026-01-13 but must NOT flip back to pink.
+    expect(dailyFractalMaskAt(segments, "2026-01-14")?.color).toBe("green");
+    expect(dailyFractalMaskAt(segments, "2026-02-01")?.color).toBe("green");
+  });
+
+  test("no marked fractal -> no mask at all", () => {
+    // Uniform volume: no fractal's covered volume beats its predecessor.
+    const flat = seq.map((bar) => ({ ...bar, v: 1 }));
+    expect(
+      computeDailyFractalMaskSegments(flat, undefined, { markedOnly: true }),
+    ).toEqual([]);
+  });
+
+  test("as-of cutoff (tick replay): marked fractals count only once confirmed", () => {
+    const star = (cutoff: string) =>
+      computeDailyFractalMaskSegments(seq, cutoff, { markedOnly: true }).map(
+        (s) => [s.fromDay, s.color],
+      );
+    // Through 01-09 only unmarked B1/T1 have confirmed: no mask, and
+    // the future marked B2 must not leak in early.
+    expect(star("2026-01-09")).toEqual([]);
+    // B2 confirms on 01-10: pink takes effect 01-11, not on 01-10.
+    expect(star("2026-01-10")).toEqual([["2026-01-11", "pink"]]);
+    // During 01-12 (last closed day 01-11) T2 is unconfirmed: still pink.
+    expect(star("2026-01-11")).toEqual([["2026-01-11", "pink"]]);
+    // T2 confirms on 01-12: green from 01-13.
+    expect(star("2026-01-12")).toEqual([
+      ["2026-01-11", "pink"],
+      ["2026-01-13", "green"],
+    ]);
   });
 });

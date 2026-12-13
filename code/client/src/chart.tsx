@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef } from "react";
-import type { Bar, IndicatorSet, Series } from "./indicators";
+import {
+  dailyFractalMaskAt,
+  type Bar,
+  type DailyFractalMaskSegment,
+  type IndicatorSet,
+  type Series,
+} from "./indicators";
 
 export interface Toggles {
   ma5: boolean;
@@ -10,9 +16,29 @@ export interface Toggles {
   boll: boolean;
   vmc: boolean;
   fractal: boolean;
+  /** 日K分型遮罩：daily-fractal background mask (all timeframes). */
+  dailyMask: boolean;
+  /** 日K星號分型遮罩：same mask, but only ★-marked daily fractals switch color. */
+  dailyStarMask: boolean;
   kd: boolean;
   rsi: boolean;
   macd: boolean;
+}
+
+/**
+ * Apply one indicator toggle. The two daily-fractal masks （日K分型遮罩 /
+ * 日K星號分型遮罩） are mutually exclusive — turning either on turns the
+ * other off so their background colors never stack.
+ */
+export function applyIndicatorToggle(
+  toggles: Toggles,
+  key: keyof Toggles,
+  checked: boolean,
+): Toggles {
+  const next = { ...toggles, [key]: checked };
+  if (checked && key === "dailyMask") next.dailyStarMask = false;
+  if (checked && key === "dailyStarMask") next.dailyMask = false;
+  return next;
 }
 
 export interface View {
@@ -39,6 +65,15 @@ interface Props {
   bars: Bar[];
   indicators: IndicatorSet;
   toggles: Toggles;
+  /**
+   * Daily-fractal mask segments （日K分型遮罩 or 日K星號分型遮罩， whichever
+   * toggle is on) already in effect by the last revealed bar
+   * (undefined = both toggles off). Keyed by trading day, so every
+   * timeframe shows the identical daily mask; the caller filters out
+   * segments effective after the current replay day so backtest never
+   * looks ahead.
+   */
+  dailyMaskSegments?: DailyFractalMaskSegment[];
   markers?: TradeMarker[];
   view: View;
   onViewChange: (view: View) => void;
@@ -69,6 +104,11 @@ const COLORS = {
   // 量價記號 (covered volume up + more extreme vs previous same-kind
   // fractal): gold star, distinct from the plain red/green marker.
   fractalMarked: "#f5c542",
+  // 日K分型遮罩：translucent pink after a confirmed daily bottom fractal,
+  // translucent light green after a confirmed daily top fractal. Light
+  // enough that candle up/down colors stay readable on the dark bg.
+  maskPink: "rgba(255,92,138,0.16)",
+  maskGreen: "rgba(61,220,151,0.14)",
   kdK: "#f5c542",
   kdD: "#42a5f5",
   rsi: "#ab7df8",
@@ -306,6 +346,13 @@ function drawChart(canvas: HTMLCanvasElement, wrap: HTMLDivElement, p: Props) {
   if (iStart < 120) p.onNeedOlder();
   if (iEnd > bars.length - 30) p.onNeedNewer();
 
+  // Daily-fractal mask background bands (main price pane only), under
+  // the grid, candles, indicator lines and labels. The two mask toggles
+  // are mutually exclusive; segments carry whichever mask is active.
+  if (p.toggles.dailyMask || p.toggles.dailyStarMask) {
+    drawDailyFractalMask(ctx, bars, p.dailyMaskSegments, iStart, iEnd, x, bw, plotW, mainH);
+  }
+
   // Price range.
   let pMin = Infinity;
   let pMax = -Infinity;
@@ -485,15 +532,19 @@ function drawChart(canvas: HTMLCanvasElement, wrap: HTMLDivElement, p: Props) {
   }
 
   // Top/bottom fractals （頂/底分型）: red down-triangle + 「頂」 above the
-  // extreme bar's high, green up-triangle + 「底」 below its low, centered
-  // exactly on that bar's center x (same vertical line as its wick). Only
-  // confirmed fractals are in the list (closed bars only), so nothing here
-  // repaints during tick replay. When a same-side B/S trade marker (or a
-  // VuManChu Buy/Sell label) sits on the same bar, the fractal marker
-  // steps further out so the two never cover each other. A marked
-  // fractal （量價記號： covered volume larger than the previous same-kind
-  // fractal and extreme more extreme) gets a larger triangle plus a gold
-  // star beyond the label, still centered on the extreme bar.
+  // retained extreme bar's high, green up-triangle + 「底」 below its low,
+  // centered exactly on that bar's center x (same vertical line as its
+  // wick). Only confirmed fractals are in the list (closed bars only);
+  // during tick replay a marker appears at its confirming bar's close,
+  // and the only later change is the overlap merge: when an adjacent
+  // same-kind fractal confirms and their ranges overlap, the weaker
+  // constituent's marker is removed at that confirmation. When a
+  // same-side B/S trade marker (or a VuManChu Buy/Sell label) sits on
+  // the same bar, the fractal marker steps further out so the two never
+  // cover each other. A marked fractal （量價記號： summed covered volume
+  // larger than the previous same-kind merged fractal and retained
+  // extreme more extreme) gets a larger triangle plus a gold star
+  // beyond the label, still centered on the extreme bar.
   if (p.toggles.fractal && p.indicators.fractals.length > 0) {
     const occupiedAbove = new Set<number>();
     const occupiedBelow = new Set<number>();
@@ -728,6 +779,50 @@ function drawSubPane(
   ctx.fillText(`DEA ${fmt(p.indicators.macd.dea[legendIdx])}`, 210, top + 10);
 }
 
+/**
+ * 日K分型遮罩：one translucent background band per run of bars sharing a
+ * mask color. The color comes from each bar's trading day, so intraday
+ * bars of the same day are one continuous band and the daily / 60m / 5m /
+ * 1m charts all show the identical daily mask. Only revealed bar slots
+ * are painted (never the empty slots right of the last bar), so tick
+ * replay cannot reveal a future color change.
+ */
+function drawDailyFractalMask(
+  ctx: CanvasRenderingContext2D,
+  bars: Bar[],
+  segments: DailyFractalMaskSegment[] | undefined,
+  iStart: number,
+  iEnd: number,
+  x: (i: number) => number,
+  bw: number,
+  plotW: number,
+  height: number,
+) {
+  if (!segments || segments.length === 0) return;
+  let runStart: number | null = null;
+  let runColor: string | null = null;
+  const flush = (end: number) => {
+    if (runStart === null || runColor === null) return;
+    const x0 = Math.max(0, x(runStart) - bw / 2);
+    const x1 = Math.min(plotW, x(end) + bw / 2);
+    if (x1 > x0) {
+      ctx.fillStyle = runColor;
+      ctx.fillRect(x0, 0, x1 - x0, height);
+    }
+  };
+  for (let i = iStart; i <= iEnd; i++) {
+    const bar = bars[i];
+    const seg = bar ? dailyFractalMaskAt(segments, bar.day) : null;
+    const color = seg ? (seg.color === "pink" ? COLORS.maskPink : COLORS.maskGreen) : null;
+    if (color !== runColor) {
+      flush(i - 1);
+      runStart = color === null ? null : i;
+      runColor = color;
+    }
+  }
+  flush(iEnd);
+}
+
 function drawLine(
   ctx: CanvasRenderingContext2D,
   series: Series,
@@ -892,6 +987,13 @@ export interface EquitySeries {
 interface EquityProps {
   bars: Bar[];
   series: EquitySeries[];
+  /**
+   * Daily-fractal mask segments (same list as the main chart, whichever
+   * mask toggle is on; undefined = both off). The equity pane shares
+   * the main chart's time axis, so it shows the same daily mask
+   * background under its holding shading.
+   */
+  dailyMaskSegments?: DailyFractalMaskSegment[];
   /** Current tick price (backtest) or last close (live); tail floating P&L. */
   currentPrice: number | null;
   view: View;
@@ -1276,6 +1378,20 @@ export function EquityChart(props: EquityProps) {
           </span>
         ))}
         <span className="text-[#7d8aa0]">底紋＝持倉 · 淡虛線＝已實現</span>
+        {props.dailyMaskSegments !== undefined && (
+          <span className="inline-flex items-center gap-1 text-[#7d8aa0]">
+            <span
+              className="inline-block h-3 w-3 self-center rounded-sm"
+              style={{ backgroundColor: COLORS.maskPink }}
+            />
+            粉紅＝日K底分型後
+            <span
+              className="ml-1 inline-block h-3 w-3 self-center rounded-sm"
+              style={{ backgroundColor: COLORS.maskGreen }}
+            />
+            粉綠＝日K頂分型後
+          </span>
+        )}
         {stats && (
           <>
             <span>
@@ -1384,6 +1500,10 @@ function drawEquity(
   const iStart = Math.max(0, Math.floor(left));
   const iEnd = Math.min(bars.length - 1, Math.ceil(right));
   const lastIdx = bars.length - 1;
+
+  // 日K分型遮罩 background, identical to the main chart's and under the
+  // holding shading / curve drawn below.
+  drawDailyFractalMask(ctx, bars, p.dailyMaskSegments, iStart, iEnd, x, bw, plotW, plotH);
 
   // Value range from the visible window's mark-to-market values across all
   // shown curves. Zero is NOT forced into the range, and the realized

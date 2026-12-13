@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
+  applyIndicatorToggle,
   Chart,
   EquityChart,
   fmtBarDateTime,
@@ -14,7 +15,14 @@ import {
   type TradeMarker,
   type View,
 } from "./chart";
-import { computeIndicators, type Bar, type Fractal } from "./indicators";
+import {
+  computeDailyFractalMaskSegments,
+  computeIndicators,
+  dailyFractalMaskAt,
+  type Bar,
+  type DailyFractalMaskSegment,
+  type Fractal,
+} from "./indicators";
 import {
   applyStrategyTick,
   cloneStrategyState,
@@ -47,14 +55,17 @@ const INDICATOR_OPTIONS: { key: keyof Toggles; label: string }[] = [
   { key: "boll", label: "布林(20,2)" },
   { key: "vmc", label: "VuManChu Swing" },
   { key: "fractal", label: "分型（頂/底）" },
+  { key: "dailyMask", label: "日K分型遮罩（底粉紅／頂粉綠）" },
+  { key: "dailyStarMask", label: "日K星號分型遮罩（★底粉紅／★頂粉綠）" },
   { key: "kd", label: "KD(9,3,3)" },
   { key: "rsi", label: "RSI(14)" },
   { key: "macd", label: "MACD(12,26,9)" },
 ];
 
-// Readout comparison text for a fractal's covered volume （涵蓋量） vs the
-// previous same-kind fractal: marked （★) only when volume is larger AND
-// the extreme is more extreme (bottom lower / top higher).
+// Readout comparison text for a fractal's covered volume （涵蓋量， summed
+// over merged constituents) vs the previous same-kind merged fractal:
+// marked （★) only when volume is larger AND the retained extreme is
+// more extreme (bottom lower / top higher).
 function fractalCompareText(f: Fractal): string {
   const kindLabel = f.kind === "top" ? "頂" : "底";
   if (f.prevPrice === null || f.prevVolume === null) {
@@ -578,12 +589,31 @@ export function App() {
     boll: false,
     vmc: false,
     fractal: false,
+    dailyMask: false,
+    dailyStarMask: false,
     kd: false,
     rsi: false,
     macd: false,
   });
   const [showIndicators, setShowIndicators] = useState(false);
   const [redUp, setRedUp] = useState(true);
+  // 日K分型遮罩 / 日K星號分型遮罩 (mutually exclusive, sharing this data):
+  // daily bars for the FULL daily history (fetched only while either
+  // toggle is on, then cached across timeframe/mode switches;
+  // refetched when the daily coverage changes). The mask state at any
+  // visible bar depends on the last daily fractal confirmed before it,
+  // which can predate the loaded intraday window, hence the
+  // full-history fetch rather than reusing the displayed bars. The bars
+  // themselves are kept (not just the segments) so backtest replay can
+  // recompute the mask as of the replay day — an overlap merge that
+  // only confirms later must not change earlier colors early.
+  const [dailyMaskBars, setDailyMaskBars] = useState<Bar[]>([]);
+  const [dailyMaskLoading, setDailyMaskLoading] = useState(false);
+  const [dailyMaskError, setDailyMaskError] = useState<string | null>(null);
+  // Coverage key (maxDay:dailyBarCount) the cached daily bars were built
+  // from; null forces a (re)fetch while the toggle is on.
+  const [dailyMaskForKey, setDailyMaskForKey] = useState<string | null>(null);
+  const dailyMaskGenRef = useRef(0);
   // Main chart height: null = tall CSS default (~50% taller than the old
   // flex-fill layout); dragging the divider below the chart sets an
   // explicit pixel height. Double-clicking the divider resets to default.
@@ -710,6 +740,49 @@ export function App() {
   const readoutFractals = toggles.fractal
     ? indicators.fractals.filter((f) => f.index === readoutIdx)
     : [];
+  // Daily-fractal mask segments handed to the charts (日K分型遮罩, or
+  // 日K星號分型遮罩 when that toggle is on — only ★-marked daily
+  // fractals switch its color): only those already in effect by the
+  // last revealed bar's trading day. Live/history view uses the full
+  // merged daily-fractal sequence. Backtest replay is
+  // as-of: only daily fractals confirmed through the last CLOSED
+  // trading day participate (the previous trading day while the
+  // current day is still forming; the current day once its last tick
+  // has closed it), so a later overlap merge cannot suppress or move
+  // an earlier color before the later constituent actually confirms —
+  // the merge (and its mask repaint) happens at that confirmation.
+  const lastRevealedDay = revealedBars[revealedBars.length - 1]?.day;
+  const btDayClosed =
+    btTickInfo !== null && btTickInfo.tickIdx >= btTickInfo.dayTotal - 1;
+  const maskOn = toggles.dailyMask || toggles.dailyStarMask;
+  const visibleMaskSegments = useMemo<DailyFractalMaskSegment[] | undefined>(() => {
+    if (!maskOn) return undefined;
+    if (!lastRevealedDay) return [];
+    let confirmedThroughDay: string | undefined;
+    if (mode === "backtest") {
+      if (btDayClosed) {
+        confirmedThroughDay = lastRevealedDay;
+      } else {
+        // Last trading day before the replay day ("" = none yet).
+        confirmedThroughDay = "";
+        for (let i = dailyMaskBars.length - 1; i >= 0; i--) {
+          const day = dailyMaskBars[i]?.day ?? "";
+          if (day < lastRevealedDay) {
+            confirmedThroughDay = day;
+            break;
+          }
+        }
+      }
+    }
+    return computeDailyFractalMaskSegments(dailyMaskBars, confirmedThroughDay, {
+      markedOnly: toggles.dailyStarMask,
+    }).filter((s) => s.fromDay <= lastRevealedDay);
+  }, [maskOn, toggles.dailyStarMask, dailyMaskBars, mode, lastRevealedDay, btDayClosed]);
+  const readoutMask =
+    maskOn && readoutBar && visibleMaskSegments
+      ? dailyFractalMaskAt(visibleMaskSegments, readoutBar.day)
+      : null;
+  const maskLabel = toggles.dailyStarMask ? "日K星號分型遮罩" : "日K分型遮罩";
 
   // Live mode simulates the strategy on loaded bar closes; backtest
   // trades come from tick-by-tick replay state. Neither ever includes
@@ -1376,6 +1449,49 @@ export function App() {
     void loadLive(tfRef.current);
   }, [coverage?.maxDay, loadLive]);
 
+  // Daily-fractal mask data (shared by both mask toggles): fetch the
+  // full daily history (getBars pages of 3,000, newest first); mask
+  // segments are computed from these bars (full merged sequence live,
+  // as-of cutoff in backtest). Runs only while either toggle is on;
+  // the result is cached in
+  // state keyed by daily coverage, so timeframe/mode switches and
+  // toggling off/on reuse it, while a new trading day (or backfilled
+  // history changing the daily bar count) triggers one refetch.
+  const loadDailyMask = useCallback(async (key: string) => {
+    const gen = ++dailyMaskGenRef.current;
+    setDailyMaskForKey(key);
+    setDailyMaskLoading(true);
+    setDailyMaskError(null);
+    try {
+      let all: Bar[] = [];
+      let endS: number | null = null;
+      for (;;) {
+        const res = await api.getBars({ tf: "1d", endS, limit: 3000 });
+        if (gen !== dailyMaskGenRef.current) return;
+        all = [...res.bars, ...all];
+        const first = res.bars[0];
+        if (!res.hasMoreBefore || !first) break;
+        endS = first.s - 1;
+      }
+      const byS = new Map<number, Bar>();
+      for (const bar of all) byS.set(bar.s, bar);
+      const dailyBars = [...byS.values()].sort((a, b) => a.s - b.s);
+      setDailyMaskBars(dailyBars);
+    } catch (err) {
+      if (gen === dailyMaskGenRef.current) {
+        setDailyMaskError(err instanceof Error ? err.message : "載入日K失敗");
+      }
+    } finally {
+      if (gen === dailyMaskGenRef.current) setDailyMaskLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!maskOn || !coverage?.maxDay) return;
+    const key = `${coverage.maxDay}:${coverage.bars1d}`;
+    if (key !== dailyMaskForKey) void loadDailyMask(key);
+  }, [maskOn, coverage?.maxDay, coverage?.bars1d, dailyMaskForKey, loadDailyMask]);
+
   // Backtest date defaults = actual imported coverage (until user edits).
   useEffect(() => {
     if (!coverage?.minDay || !coverage?.maxDay || datesTouchedRef.current) return;
@@ -1739,7 +1855,7 @@ export function App() {
                 aria-label={`顯示${opt.label}`}
                 checked={toggles[opt.key]}
                 onChange={(e) =>
-                  setToggles((t) => ({ ...t, [opt.key]: e.target.checked }))
+                  setToggles((t) => applyIndicatorToggle(t, opt.key, e.target.checked))
                 }
                 className="h-4 w-4 accent-[#2a4a7f]"
               />
@@ -1803,12 +1919,49 @@ export function App() {
                   {f.kind === "top" ? "頂分型" : "底分型"}
                   {f.marked && <span style={{ color: "#f5c542" }}>★</span>}{" "}
                   {f.price.toLocaleString()}
-                  {confirmBar && `（確認 ${fmtBarLabel(confirmBar, tf)}）`}{" "}
+                  {confirmBar && `（確認 ${fmtBarLabel(confirmBar, tf)}）`}
+                  {f.mergedCount > 1 && `（合併${f.mergedCount}個）`}{" "}
                   涵蓋量 {f.volume.toLocaleString()}（{f.barCount}根）{" "}
                   {fractalCompareText(f)}
                 </span>
               );
             })}
+            {maskOn &&
+              (dailyMaskLoading ? (
+                <span className="text-[#7d8aa0]">{maskLabel}載入中…</span>
+              ) : dailyMaskError ? (
+                <span className="text-[#ff8a94]">
+                  {maskLabel}載入失敗：{dailyMaskError}
+                  <button
+                    type="button"
+                    aria-label={`重新載入${maskLabel}`}
+                    onClick={() => setDailyMaskForKey(null)}
+                    className="ml-2 min-h-8 rounded border border-[#2a3444] px-2 text-[#d6deeb]"
+                  >
+                    重試
+                  </button>
+                </span>
+              ) : readoutMask ? (
+                <span
+                  style={{ color: readoutMask.color === "pink" ? "#ff8fab" : "#5eead4" }}
+                >
+                  {maskLabel} {readoutMask.color === "pink" ? "粉紅" : "粉綠"}（日K
+                  {readoutMask.kind === "bottom" ? "底" : "頂"}分型
+                  {readoutMask.marked && (
+                    <span style={{ color: "#f5c542" }}>★</span>
+                  )}{" "}
+                  {fmtDay(readoutMask.fractalDay)}，{fmtDay(readoutMask.confirmDay)}{" "}
+                  確認，次一交易日起）
+                </span>
+              ) : (
+                <span className="text-[#7d8aa0]">
+                  {maskLabel} 無（
+                  {toggles.dailyStarMask
+                    ? "首個日K星號分型確認次日前"
+                    : "首個日K分型確認次日前"}
+                  ）
+                </span>
+              ))}
           </>
         ) : (
           <span>尚無資料</span>
@@ -1835,6 +1988,7 @@ export function App() {
             bars={revealedBars}
             indicators={indicators}
             toggles={toggles}
+            dailyMaskSegments={visibleMaskSegments}
             markers={tradeMarkers}
             view={view}
             onViewChange={setView}
@@ -1936,6 +2090,7 @@ export function App() {
         <EquityChart
           bars={revealedBars}
           series={equitySeries}
+          dailyMaskSegments={visibleMaskSegments}
           currentPrice={currentPrice}
           view={view}
           onViewChange={setView}

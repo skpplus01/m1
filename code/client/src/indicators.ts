@@ -2,9 +2,10 @@
 // up to ~1,000 warm-up bars before the display window so EMA-based values
 // converge). Exactly the requested set: MA5/10/20, MAX(MA5,MA10,MA20),
 // MIN(MA5,MA10,MA20), Bollinger(20,2), KD(9,3,3), RSI(14), MACD(12,26,9),
-// VuManChu Swing (Range Filter), and the user's custom top/bottom
+// VuManChu Swing (Range Filter), the user's custom top/bottom
 // fractals （頂/底分型）: a temporary-extreme state machine on raw bars
-// (no inclusion merging).
+// (no inclusion merging), and the daily-fractal background masks
+// （日K分型遮罩 / 日K星號分型遮罩） derived from confirmed daily fractals.
 
 export interface Bar {
   s: number;
@@ -217,33 +218,52 @@ export function vuManChuSwing(closes: number[], per = 100, mult = 3.0): VuManChu
 
 export interface Fractal {
   kind: "top" | "bottom";
-  /** Raw bar index of the confirmed temporary top/bottom; the marker is
-   * drawn centered on this bar. */
+  /** Raw bar index of the retained extreme bar; the marker is drawn
+   * centered on this bar. After an overlap merge (see computeFractals)
+   * this is the more extreme constituent's bar (bottom: lower low;
+   * top: higher high; equal extremes keep the earlier constituent). */
   index: number;
-  /** Extreme price: the candidate bar's high (top) / low (bottom). */
+  /** Extreme price: the retained bar's high (top) / low (bottom). */
   price: number;
   /** Raw bar index whose close confirmed the fractal: the first later bar
    * to break the candidate's 前L (top) / 前H (bottom) before the extreme
    * side broke. At formation 前L/前H is the low/high of the bar before
    * the candidate; after an extreme-breaking replacement it is set by
    * the scan-back rule documented on computeFractals (never the
-   * candidate's own low/high). */
+   * candidate's own low/high). After an overlap merge this is the
+   * merged range's rightmost bar (the last constituent's confirming
+   * bar), so confirmation time is the merged confirmation. */
   confirmIndex: number;
+  /** Leftmost bar of the fractal's range: the bar before the extreme
+   * bar (index - 1) for a single fractal; the minimum over constituents
+   * after an overlap merge. */
+  rangeLeftIndex: number;
+  /** Rightmost bar of the fractal's range: the confirming bar; the
+   * maximum over constituents after an overlap merge. Always equals
+   * confirmIndex. */
+  rangeRightIndex: number;
+  /** How many raw confirmed fractals were merged into this one by the
+   * overlap rule (1 = unmerged). */
+  mergedCount: number;
   /** 涵蓋量：total volume of bars index..confirmIndex inclusive (from the
-   * final temporary-extreme bar through the confirming bar). */
+   * final temporary-extreme bar through the confirming bar). After an
+   * overlap merge it is the sum of the constituents' covered volumes. */
   volume: number;
-  /** Number of bars covered: confirmIndex - index + 1. */
+  /** Number of bars whose volume is summed in `volume`:
+   * confirmIndex - index + 1 for a single fractal; the sum of the
+   * constituents' bar counts after an overlap merge. */
   barCount: number;
-  /** Previous confirmed fractal of the same kind (by confirmation order):
-   * its extreme bar index / extreme price / covered volume, or nulls for
-   * the first of its kind. */
+  /** Previous fractal of the same kind in the merged sequence (by
+   * merged confirmation order): its retained extreme bar index /
+   * extreme price / summed covered volume, or nulls for the first of
+   * its kind. */
   prevIndex: number | null;
   prevPrice: number | null;
   prevVolume: number | null;
   /** 量價記號：true when covered volume exceeds the previous same-kind
-   * fractal's AND the extreme is more extreme (bottom lower / top
-   * higher). Equality on either side does not mark; the first of its
-   * kind is never marked. */
+   * merged fractal's AND the extreme is more extreme (bottom lower /
+   * top higher). Equality on either side does not mark; the first of
+   * its kind is never marked. */
   marked: boolean;
 }
 
@@ -327,53 +347,154 @@ interface TemporaryExtreme {
 // Only the first `closedCount` bars participate, so in tick replay the
 // still-forming bar can neither form nor confirm a candidate — a marker
 // appears only once the confirming bar has closed. Unconfirmed
-// temporary extremes are not returned (nothing is drawn for them), and
-// confirmed fractals never repaint: confirmation clears that side's
-// candidate, and the search for the next candidate on that side resumes
-// with the following bar (compared against the confirming bar). The
-// opposite side still processes the confirming bar independently.
+// temporary extremes are not returned (nothing is drawn for them).
+// Confirmation clears that side's candidate, and the search for the
+// next candidate on that side resumes with the following bar (compared
+// against the confirming bar). The opposite side still processes the
+// confirming bar independently.
+//
+// Overlap merge （相鄰同類分型重疊合併， top/bottom mirrored): a fractal's
+// range runs from the bar before its extreme bar (leftmost) to its
+// confirming bar (rightmost). When two adjacent confirmed fractals of
+// the same kind overlap — the earlier one's rightmost bar is at or
+// after the later one's leftmost bar (in practice the later extreme
+// bar immediately follows the earlier confirming bar, so its leftmost
+// bar IS that confirming bar) — they merge into one fractal: the more
+// extreme constituent is retained as the fractal (bottom: the lower
+// low; top: the higher high; equal extremes keep the earlier one) and
+// the weaker one's marker is removed. The merged covered volume is
+// the sum of the constituents', the merged range is the union
+// (leftmost = smaller left, rightmost = larger right), and the merged
+// confirmation is the rightmost bar. Merging chains: the merged result
+// is compared against the next same-kind fractal the same way. The
+// merge can only happen once the later constituent has confirmed, so
+// in tick replay the earlier marker shows normally until then and is
+// removed (if weaker) only at the later confirmation — never merged
+// early on future knowledge. This is the one way a confirmed marker
+// can later disappear or move to the retained constituent's bar.
 //
 // Each confirmed fractal also carries its covered volume （涵蓋量）: the
 // total volume from the final temporary-extreme bar through the
 // confirming bar, inclusive (if the candidate was replaced, counting
-// starts at the replacement bar, not the discarded candidate). It is
-// compared with the previous confirmed fractal of the same kind (by
-// confirmation order): marked （量價記號） when the covered volume is
-// strictly larger AND the extreme is strictly more extreme (bottom
-// lower / top higher). The first of its kind is never marked.
+// starts at the replacement bar, not the discarded candidate); merged
+// fractals sum their constituents' covered volumes. The star mark
+// （量價記號） compares against the previous fractal of the same kind in
+// the MERGED sequence: marked when the (summed) covered volume is
+// strictly larger AND the retained extreme is strictly more extreme
+// (bottom lower / top higher). The first of its kind is never marked.
+interface RawFractal {
+  kind: "top" | "bottom";
+  index: number;
+  price: number;
+  confirmIndex: number;
+  volume: number;
+  barCount: number;
+}
+
+// Overlap merge of adjacent same-kind raw fractals (see the rule above
+// computeFractals), then prev/marked assignment over the merged
+// sequence. Raw fractals arrive in confirmation order (top before
+// bottom on a shared confirming bar). A merged fractal's confirmation
+// event is its last constituent's, so the result is sorted by
+// confirmIndex with that constituent's raw order as the tiebreak —
+// the daily mask's same-day top+bottom resolution depends on it.
+function mergeOverlappingFractals(raw: RawFractal[]): Fractal[] {
+  interface Merged extends Fractal {
+    /** Raw order of the last constituent, for confirm-order sorting. */
+    seq: number;
+  }
+  const merged: Merged[] = [];
+  const lastByKind: Record<"top" | "bottom", Merged | null> = {
+    top: null,
+    bottom: null,
+  };
+  raw.forEach((f, seq) => {
+    const rangeLeftIndex = f.index - 1;
+    const prev = lastByKind[f.kind];
+    if (prev && prev.rangeRightIndex >= rangeLeftIndex) {
+      // Overlap: retain the more extreme constituent (equal extremes
+      // keep the earlier one), sum the covered volumes, union the
+      // range, and confirm at the rightmost bar.
+      const retainNew =
+        f.kind === "bottom" ? f.price < prev.price : f.price > prev.price;
+      if (retainNew) {
+        prev.index = f.index;
+        prev.price = f.price;
+      }
+      prev.volume += f.volume;
+      prev.barCount += f.barCount;
+      prev.mergedCount += 1;
+      prev.rangeLeftIndex = Math.min(prev.rangeLeftIndex, rangeLeftIndex);
+      prev.rangeRightIndex = Math.max(prev.rangeRightIndex, f.confirmIndex);
+      prev.confirmIndex = prev.rangeRightIndex;
+      prev.seq = seq;
+      return;
+    }
+    const fractal: Merged = {
+      kind: f.kind,
+      index: f.index,
+      price: f.price,
+      confirmIndex: f.confirmIndex,
+      rangeLeftIndex,
+      rangeRightIndex: f.confirmIndex,
+      mergedCount: 1,
+      volume: f.volume,
+      barCount: f.barCount,
+      prevIndex: null,
+      prevPrice: null,
+      prevVolume: null,
+      marked: false,
+      seq,
+    };
+    merged.push(fractal);
+    lastByKind[f.kind] = fractal;
+  });
+  merged.sort((a, b) => a.confirmIndex - b.confirmIndex || a.seq - b.seq);
+  const prevByKind: Record<"top" | "bottom", Merged | null> = {
+    top: null,
+    bottom: null,
+  };
+  return merged.map(({ seq: _seq, ...fractal }) => {
+    const prev = prevByKind[fractal.kind];
+    fractal.prevIndex = prev ? prev.index : null;
+    fractal.prevPrice = prev ? prev.price : null;
+    fractal.prevVolume = prev ? prev.volume : null;
+    fractal.marked =
+      prev !== null &&
+      fractal.volume > prev.volume &&
+      (fractal.kind === "top"
+        ? fractal.price > prev.price
+        : fractal.price < prev.price);
+    prevByKind[fractal.kind] = { ...fractal, seq: _seq };
+    return fractal;
+  });
+}
+
 export function computeFractals(bars: Bar[], closedCount = bars.length): Fractal[] {
   const n = Math.max(0, Math.min(closedCount, bars.length));
-  const out: Fractal[] = [];
+  const out: RawFractal[] = [];
   let top: TemporaryExtreme | null = null;
   let bottom: TemporaryExtreme | null = null;
   // Volume prefix sums for covered-volume （涵蓋量） lookups.
   const volPrefix: number[] = [0];
   for (let i = 0; i < n; i++) volPrefix.push((volPrefix[i] ?? 0) + (bars[i]?.v ?? 0));
-  // Last confirmed fractal per kind, for the volume/extreme comparison.
-  let lastTop: Fractal | null = null;
-  let lastBottom: Fractal | null = null;
-  const confirm = (kind: "top" | "bottom", cand: TemporaryExtreme, i: number): Fractal => {
-    const volume = (volPrefix[i + 1] ?? 0) - (volPrefix[cand.index] ?? 0);
-    const prev = kind === "top" ? lastTop : lastBottom;
-    const marked =
-      prev !== null &&
-      volume > prev.volume &&
-      (kind === "top" ? cand.extreme > prev.price : cand.extreme < prev.price);
-    const fractal: Fractal = {
+  // Confirming bar of the last raw confirmed fractal per kind: the
+  // scan-back bound for replacement thresholds. (Merging does not move
+  // it: a merged fractal's rightmost bar is its last constituent's
+  // confirming bar.)
+  let lastTopConfirm: number | null = null;
+  let lastBottomConfirm: number | null = null;
+  const confirm = (kind: "top" | "bottom", cand: TemporaryExtreme, i: number): RawFractal => {
+    if (kind === "top") lastTopConfirm = i;
+    else lastBottomConfirm = i;
+    return {
       kind,
       index: cand.index,
       price: cand.extreme,
       confirmIndex: i,
-      volume,
+      volume: (volPrefix[i + 1] ?? 0) - (volPrefix[cand.index] ?? 0),
       barCount: i - cand.index + 1,
-      prevIndex: prev ? prev.index : null,
-      prevPrice: prev ? prev.price : null,
-      prevVolume: prev ? prev.volume : null,
-      marked,
     };
-    if (kind === "top") lastTop = fractal;
-    else lastBottom = fractal;
-    return fractal;
   };
   // Confirmation threshold for a replacement candidate at bar i, or
   // null when the candidate must be abandoned. Bottom: if the new
@@ -391,7 +512,7 @@ export function computeFractals(bars: Bar[], closedCount = bars.length): Fractal
     if (!prevBar) return null;
     if (kind === "bottom") {
       if (bar.h <= prevBar.h) return prevBar.h;
-      const bound = lastBottom ? lastBottom.confirmIndex : 0;
+      const bound = lastBottomConfirm ?? 0;
       for (let j = i - 1; j >= bound; j--) {
         const scanned = bars[j];
         if (scanned && scanned.h > bar.h) return scanned.h;
@@ -399,7 +520,7 @@ export function computeFractals(bars: Bar[], closedCount = bars.length): Fractal
       return null;
     }
     if (bar.l >= prevBar.l) return prevBar.l;
-    const bound = lastTop ? lastTop.confirmIndex : 0;
+    const bound = lastTopConfirm ?? 0;
     for (let j = i - 1; j >= bound; j--) {
       const scanned = bars[j];
       if (scanned && scanned.l < bar.l) return scanned.l;
@@ -451,7 +572,7 @@ export function computeFractals(bars: Bar[], closedCount = bars.length): Fractal
       bottom = { index: i, extreme: bar.l, confirmThreshold: prev.h };
     }
   }
-  return out;
+  return mergeOverlappingFractals(out);
 }
 
 export interface IndicatorSet {
@@ -586,9 +707,128 @@ export function computeIndicators(bars: Bar[], closedCount = bars.length): Indic
         ...f,
         index: start + f.index,
         confirmIndex: start + f.confirmIndex,
+        rangeLeftIndex: start + f.rangeLeftIndex,
+        rangeRightIndex: start + f.rangeRightIndex,
         prevIndex: f.prevIndex === null ? null : start + f.prevIndex,
       });
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// 日K分型遮罩 (daily-fractal background mask) and its 日K星號分型遮罩
+// variant (markedOnly: only star-marked daily fractals switch the
+// color; unmarked confirmations leave the state untouched, and there
+// is no mask before the first marked fractal takes effect).
+//
+// The mask state is decided ONLY by confirmed top/bottom
+// fractals on the DAILY timeframe, computed with the exact same fractal
+// logic as the 日K markers (computeIndicators, including its >16-day
+// segment breaks, the scan-back confirmation-threshold rule, and the
+// adjacent same-kind overlap merge) over the full daily history —
+// never by the displayed timeframe's own fractals. From the trading
+// day AFTER a bottom fractal's confirming day the mask is pink; from
+// the trading day after a top fractal's confirming day it is light
+// green. For a merged fractal the confirming day is the merged
+// range's rightmost day and the fractal day is the retained extreme's
+// day, so the color takes effect the trading day after the merged
+// confirmation. The most recently confirmed fractal decides the state:
+// consecutive same-kind confirmations keep the same color, and the color
+// only flips the day after an opposite-kind confirmation. Before the
+// first confirmed daily fractal there is no mask. The confirming day
+// itself never changes color.
+//
+// Tick replay passes `confirmedThroughDay` (the last trading day whose
+// daily bar has closed at the replay point) so the mask is computed
+// as of that day: fractals confirming later — and merges they would
+// cause — play no part yet, so an earlier same-kind fractal's color
+// shows normally until the later constituent actually confirms and
+// merges it. Without the cutoff the full-history merged sequence
+// decides, which is the live/history view.
+//
+// Segments are keyed by trading day (fromDay = first trading day the
+// color applies, i.e. the daily bar right after the confirming bar —
+// weekends/holidays are skipped because they have no daily bar), so the
+// same segment list colors every timeframe identically: all intraday
+// bars (60m/5m/1m) of one trading day share that day's mask color. A
+// fractal confirmed on the last daily bar in the data produces no
+// segment yet, because its effective day (the next trading day) is not
+// in the data. If a top and a bottom both confirm on the same daily bar,
+// the later one in confirmation order (the bottom, as computeFractals
+// processes the top side first) decides the state from the next day.
+export type DailyFractalMaskColor = "pink" | "green";
+
+export interface DailyFractalMaskSegment {
+  /** First trading day this color applies (day after confirmation). */
+  fromDay: string;
+  /** Trading day of the confirming daily bar. */
+  confirmDay: string;
+  /** Trading day of the fractal's extreme daily bar (the marked bar). */
+  fractalDay: string;
+  kind: "top" | "bottom";
+  /** pink after a bottom fractal, green after a top fractal. */
+  color: DailyFractalMaskColor;
+  /** Whether the source fractal carries the ★ mark (merged sequence). */
+  marked: boolean;
+}
+
+export function computeDailyFractalMaskSegments(
+  dailyBars: Bar[],
+  confirmedThroughDay?: string,
+  options?: { markedOnly?: boolean },
+): DailyFractalMaskSegment[] {
+  // As-of cutoff for tick replay: only daily bars up to the cutoff day
+  // participate, so fractals (and overlap merges) confirming after it
+  // cannot affect the mask yet. Segment fromDay still resolves against
+  // the full list, so a fractal confirmed on the cutoff day takes
+  // effect on the next trading day as usual.
+  let participating = dailyBars;
+  if (confirmedThroughDay !== undefined) {
+    let end = dailyBars.length;
+    while (end > 0 && (dailyBars[end - 1]?.day ?? "") > confirmedThroughDay) end--;
+    participating = dailyBars.slice(0, end);
+  }
+  const { fractals } = computeIndicators(participating);
+  const segments: DailyFractalMaskSegment[] = [];
+  for (const f of fractals) {
+    // 日K星號分型遮罩：only ★-marked fractals (marked over the merged
+    // sequence, as of the cutoff) switch the color.
+    if (options?.markedOnly && !f.marked) continue;
+    const next = dailyBars[f.confirmIndex + 1];
+    const confirmBar = dailyBars[f.confirmIndex];
+    const fractalBar = dailyBars[f.index];
+    if (!next || !confirmBar || !fractalBar) continue;
+    const segment: DailyFractalMaskSegment = {
+      fromDay: next.day,
+      confirmDay: confirmBar.day,
+      fractalDay: fractalBar.day,
+      kind: f.kind,
+      color: f.kind === "bottom" ? "pink" : "green",
+      marked: f.marked,
+    };
+    const last = segments[segments.length - 1];
+    if (last && last.fromDay === segment.fromDay) {
+      // Same confirming day (top + bottom): the later confirmation wins.
+      segments[segments.length - 1] = segment;
+    } else {
+      segments.push(segment);
+    }
+  }
+  return segments;
+}
+
+/** Mask segment in effect on a trading day, or null before the first. */
+export function dailyFractalMaskAt(
+  segments: DailyFractalMaskSegment[],
+  day: string,
+): DailyFractalMaskSegment | null {
+  let lo = 0;
+  let hi = segments.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((segments[mid]?.fromDay ?? "") <= day) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 ? (segments[lo - 1] ?? null) : null;
 }
